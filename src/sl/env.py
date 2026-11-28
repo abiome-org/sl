@@ -1,0 +1,279 @@
+"""Fast, verifiable RL environments built directly on SLB 1 CV3 episodes.
+
+Supports two complementary RL workflows:
+1. `LatentEpistasisEnv`: Batched millisecond verifiable-reward environment for
+   post-training non-token latent reasoning / JEPA models (GRPO, RLOO, PPO, REINFORCE).
+2. `ActiveDiscoveryEnv`: Multi-step interactive experimental discovery environment
+   where an agent spends a budget inspecting single-gene perturbations or calling SL pairs.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import polars as pl
+from scipy.stats import spearmanr
+
+from sl.data import load_split
+from sl.eval import fast_auroc
+
+
+def _ndcg_at_k(y: np.ndarray, s: np.ndarray, k: int = 10) -> float:
+    k = min(k, len(y))
+    order = np.argsort(-s)[:k]
+    gains = y[order].astype(np.float64)
+    discounts = 1.0 / np.log2(np.arange(2, k + 2, dtype=np.float64))
+    dcg = float((gains * discounts).sum())
+    ideal = np.sort(y)[::-1][:k].astype(np.float64)
+    idcg = float((ideal * discounts).sum())
+    return dcg / idcg if idcg > 0 else 0.0
+
+
+@dataclass
+class Episode:
+    species: str
+    source: str
+    context: str
+    query_gene: str
+    candidates: np.ndarray      # (K,) str gene_ids
+    labels: np.ndarray          # (K,) int8 (0/1)
+    epistasis: np.ndarray       # (K,) float32 (negative = lethal)
+
+
+class LatentEpistasisEnv:
+    """Batched verifiable-reward RL environment over SLB 1 query episodes.
+
+    Each episode presents an unseen query gene A and K candidate partner genes B
+    from the same experimental screen (strictly inside the chosen split so train RL
+    episodes never touch val/test gene families).
+
+    The agent can take 1..max_steps latent refinement steps; on the terminal step
+    it emits a vector of K scores and receives an exact verifiable reward combining
+    AUROC, NDCG@K, and continuous epistasis Spearman correlation.
+    """
+
+    def __init__(
+        self,
+        split: str = "train",
+        species: str | None = None,
+        pool_size: int = 64,
+        min_pos: int = 2,
+        max_steps: int = 1,
+        step_cost: float = 0.0,
+        seed: int = 0,
+    ) -> None:
+        self.split = split
+        self.pool_size = pool_size
+        self.min_pos = min_pos
+        self.max_steps = max_steps
+        self.step_cost = step_cost
+        self.rng = np.random.default_rng(seed)
+
+        df = load_split(split, species=species)
+        # Index both orientations as query -> partners within each screen
+        a_view = df.select(
+            "species", "source", "context",
+            pl.col("gene_a").alias("query"),
+            pl.col("gene_b").alias("cand"),
+            "label", "score",
+        )
+        b_view = df.select(
+            "species", "source", "context",
+            pl.col("gene_b").alias("query"),
+            pl.col("gene_a").alias("cand"),
+            "label", "score",
+        )
+        both = pl.concat([a_view, b_view])
+
+        self._pools: list[Episode] = []
+        for (sp, src, ctx, q), grp in both.group_by(["species", "source", "context", "query"]):
+            y = grp["label"].to_numpy().astype(np.int8)
+            pos = int(y.sum())
+            neg = len(y) - pos
+            if pos >= min_pos and neg >= max(4, min_pos * 2):
+                self._pools.append(
+                    Episode(
+                        species=sp,
+                        source=src,
+                        context=ctx,
+                        query_gene=q,
+                        candidates=grp["cand"].to_numpy(),
+                        labels=y,
+                        epistasis=grp["score"].to_numpy().astype(np.float32),
+                    )
+                )
+        if not self._pools:
+            raise ValueError(f"No valid RL episodes found for split={split}, species={species}")
+        self._active: list[Episode] = []
+        self._step_idx = 0
+
+    @property
+    def num_pools(self) -> int:
+        return len(self._pools)
+
+    def reset(self, batch_size: int = 32) -> list[Episode]:
+        """Sample a batch of K-candidate episodes."""
+        idxs = self.rng.integers(0, len(self._pools), size=batch_size)
+        batch: list[Episode] = []
+        for i in idxs:
+            ep = self._pools[int(i)]
+            pos_idx = np.flatnonzero(ep.labels == 1)
+            neg_idx = np.flatnonzero(ep.labels == 0)
+            n_pos = min(len(pos_idx), max(self.min_pos, self.pool_size // 8))
+            n_neg = min(len(neg_idx), self.pool_size - n_pos)
+            sel_p = self.rng.choice(pos_idx, size=n_pos, replace=False)
+            sel_n = self.rng.choice(neg_idx, size=n_neg, replace=False)
+            sel = np.concatenate([sel_p, sel_n])
+            self.rng.shuffle(sel)
+            batch.append(
+                Episode(
+                    species=ep.species,
+                    source=ep.source,
+                    context=ep.context,
+                    query_gene=ep.query_gene,
+                    candidates=ep.candidates[sel],
+                    labels=ep.labels[sel],
+                    epistasis=ep.epistasis[sel],
+                )
+            )
+        self._active = batch
+        self._step_idx = 0
+        return batch
+
+    def score_batch(self, pred_scores: list[np.ndarray] | np.ndarray) -> tuple[np.ndarray, dict[str, float]]:
+        """Compute exact verifiable per-episode rewards in milliseconds."""
+        rewards = np.zeros(len(self._active), dtype=np.float32)
+        aurocs, ndcgs, rhos = [], [], []
+        for i, ep in enumerate(self._active):
+            s = np.asarray(pred_scores[i], dtype=np.float64)
+            auc = fast_auroc(ep.labels, s)
+            ndcg = _ndcg_at_k(ep.labels, s, k=min(10, len(ep.labels)))
+            rho = float(spearmanr(s, -ep.epistasis).statistic)
+            if not np.isfinite(rho):
+                rho = 0.0
+            # Centered reward: 0 at random, ~1.0 at oracle
+            r = 0.5 * (2.0 * (auc - 0.5)) + 0.3 * ndcg + 0.2 * max(-1.0, rho)
+            rewards[i] = float(r)
+            aurocs.append(auc)
+            ndcgs.append(ndcg)
+            rhos.append(rho)
+        info = {
+            "mean_auroc": float(np.mean(aurocs)),
+            "mean_ndcg10": float(np.mean(ndcgs)),
+            "mean_spearman": float(np.mean(rhos)),
+            "mean_reward": float(np.mean(rewards)),
+        }
+        return rewards, info
+
+    def step(
+        self,
+        pred_scores: list[np.ndarray] | np.ndarray,
+        halt: np.ndarray | None = None,
+    ) -> tuple[list[Episode], np.ndarray, bool, dict[str, float]]:
+        """Advance one reasoning/scoring step; supports adaptive-compute halting."""
+        self._step_idx += 1
+        done = self._step_idx >= self.max_steps
+        if halt is not None and bool(np.all(halt)):
+            done = True
+        rewards, info = self.score_batch(pred_scores)
+        if self.step_cost > 0:
+            rewards = rewards - np.float32(self.step_cost * self._step_idx)
+        return self._active, rewards, done, info
+
+
+class ActiveDiscoveryEnv:
+    """Multi-step interactive synthetic-lethality discovery environment.
+
+    Given an unseen query gene A and candidate pool B_0..B_{K-1}, the agent takes
+    sequential actions under a fixed budget:
+      - ("probe", j): observe single-gene fitness / perturbation summary of candidate j (small cost)
+      - ("assay", j): test pair (A, B_j) in the wet lab and receive verifiable epistasis reward!
+    """
+
+    def __init__(
+        self,
+        split: str = "train",
+        species: str | None = "human",
+        pool_size: int = 128,
+        budget: int = 16,
+        probe_cost: float = 0.05,
+        seed: int = 0,
+    ) -> None:
+        self._base = LatentEpistasisEnv(split=split, species=species, pool_size=pool_size, min_pos=3, seed=seed)
+        self.budget = budget
+        self.probe_cost = probe_cost
+        self._ep: Episode | None = None
+        self._assayed: set[int] = set()
+        self._probed: set[int] = set()
+        self._steps_left = 0
+
+    def reset(self) -> dict[str, Any]:
+        self._ep = self._base.reset(batch_size=1)[0]
+        self._assayed = set()
+        self._probed = set()
+        self._steps_left = self.budget
+        return {
+            "species": self._ep.species,
+            "source": self._ep.source,
+            "context": self._ep.context,
+            "query_gene": self._ep.query_gene,
+            "candidates": self._ep.candidates.copy(),
+            "steps_left": self._steps_left,
+            "assayed_mask": np.zeros(len(self._ep.candidates), dtype=bool),
+            "probed_mask": np.zeros(len(self._ep.candidates), dtype=bool),
+        }
+
+    def step(self, action: tuple[str, int]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+        assert self._ep is not None, "Call reset() before step()."
+        kind, idx = action
+        idx = int(idx)
+        n = len(self._ep.candidates)
+        if not (0 <= idx < n):
+            raise IndexError(f"Candidate index {idx} out of range [0, {n})")
+
+        self._steps_left -= 1
+        reward = 0.0
+        obs_extra: dict[str, Any] = {}
+
+        if kind == "probe":
+            self._probed.add(idx)
+            reward = -self.probe_cost
+            obs_extra["probed_gene"] = str(self._ep.candidates[idx])
+        elif kind == "assay":
+            if idx in self._assayed:
+                reward = -0.25  # Penalize redundant wet-lab assays
+            else:
+                self._assayed.add(idx)
+                hit = int(self._ep.labels[idx])
+                epi = float(self._ep.epistasis[idx])
+                reward = (1.0 + 0.1 * max(0.0, -epi)) if hit == 1 else -0.1
+                obs_extra["hit"] = hit
+                obs_extra["epistasis"] = epi
+        else:
+            raise ValueError(f"Unknown action kind '{kind}'; expected 'probe' or 'assay'.")
+
+        done = self._steps_left <= 0 or len(self._assayed) == n
+        assayed_mask = np.zeros(n, dtype=bool)
+        if self._assayed:
+            assayed_mask[list(self._assayed)] = True
+        probed_mask = np.zeros(n, dtype=bool)
+        if self._probed:
+            probed_mask[list(self._probed)] = True
+
+        obs = {
+            "species": self._ep.species,
+            "source": self._ep.source,
+            "context": self._ep.context,
+            "query_gene": self._ep.query_gene,
+            "candidates": self._ep.candidates.copy(),
+            "steps_left": self._steps_left,
+            "assayed_mask": assayed_mask,
+            "probed_mask": probed_mask,
+            **obs_extra,
+        }
+        hits_found = int(self._ep.labels[assayed_mask].sum()) if assayed_mask.any() else 0
+        total_pos = int(self._ep.labels.sum())
+        info = {"hits_found": hits_found, "total_pos": total_pos, "recall": hits_found / max(total_pos, 1)}
+        return obs, float(reward), done, info

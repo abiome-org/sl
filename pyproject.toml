@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "slb"
+version = "1.0.0"
+description = "SLB 1: Strict CV3 Synthetic Lethality Benchmark, RL Environment, and Frontier Models"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.14",
+    "polars>=1.20",
+    "pyarrow>=18.0",
+    "scikit-learn>=1.5",
+    "lightgbm>=4.5",
+    "torch>=2.5",
+]
+
+[project.scripts]
+slb = "sl.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sl"]

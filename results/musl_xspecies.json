@@ -1,0 +1,716 @@
+{
+  "name": "musl",
+  "track": "xspecies",
+  "family": "Tri-Branch CNN+GNN+MLP",
+  "year": "2026",
+  "paper": "MuSL (2025/2026)",
+  "notes": "Zero-shot human prediction on SLB 1: trained strictly on non-human SL pairs using species-aligned ESM-2 3B 64d inductive GraphSAGE + GO/domain SVD + normalized 16x16 expression CNN + gated cross-attention (2 seeds, CPU).",
+  "split": "xspecies_test",
+  "headline": {
+    "auroc": 0.6678636571522996,
+    "mf_auroc": 0.6449450681996958,
+    "nonpara_auroc": 0.5923140906487988,
+    "auprc": 0.2047728054780633,
+    "lift_1pct": 4.131736230315331,
+    "spearman": 0.12995070389980945,
+    "auroc_ci95": [
+      0.5786812656355956,
+      0.72138861413223
+    ]
+  },
+  "species": {
+    "human": {
+      "auroc": 0.6678636571522996,
+      "mf_auroc": 0.6449450681996958,
+      "nonpara_auroc": 0.5923140906487988,
+      "auprc": 0.2047728054780633,
+      "lift_1pct": 4.131736230315331,
+      "spearman": 0.12995070389980945,
+      "n_screens": 68,
+      "pos": 1589
+    }
+  },
+  "n_screens": 68,
+  "screens": {
+    "human:billmann2026:HAP1": {
+      "n": 57495,
+      "pos": 371,
+      "auroc": 0.5666852136676801,
+      "mf_auroc": 0.5751336427186747,
+      "nonpara_auroc": 0.5627207355849647,
+      "auprc": 0.012792725521376164,
+      "lift_1pct": 2.695183405601781,
+      "spearman": -0.004716597108860823
+    },
+    "human:burgold2025:HT-29": {
+      "n": 1408,
+      "pos": 6,
+      "auroc": 0.9387779362815026,
+      "mf_auroc": 0.7802197802197802,
+      "nonpara_auroc": NaN,
+      "auprc": 0.39751705029838025,
+      "lift_1pct": 50.285714285714285,
+      "spearman": 0.007441960799176672
+    },
+    "human:chou2025:A375": {
+      "n": 689,
+      "pos": 30,
+      "auroc": 0.6630247850278199,
+      "mf_auroc": 0.6494845360824743,
+      "nonpara_auroc": NaN,
+      "auprc": 0.10598131424886024,
+      "lift_1pct": 3.280952380952381,
+      "spearman": 0.02344580147598946
+    },
+    "human:chou2025:A549": {
+      "n": 325,
+      "pos": 16,
+      "auroc": 0.7576860841423948,
+      "mf_auroc": 0.7377049180327869,
+      "nonpara_auroc": NaN,
+      "auprc": 0.1426669322537089,
+      "lift_1pct": 0.0,
+      "spearman": 0.1181900688983534
+    },
+    "human:chou2025:K562": {
+      "n": 325,
+      "pos": 17,
+      "auroc": 0.6592818945760123,
+      "mf_auroc": 0.7540983606557377,
+      "nonpara_auroc": NaN,
+      "auprc": 0.10465741033517882,
+      "lift_1pct": 0.0,
+      "spearman": 0.12206079347536058
+    },
+    "human:chou2025:MelJuso": {
+      "n": 682,
+      "pos": 38,
+      "auroc": 0.6829029094475318,
+      "mf_auroc": 0.6695278969957081,
+      "nonpara_auroc": NaN,
+      "auprc": 0.12080633943315071,
+      "lift_1pct": 2.56390977443609,
+      "spearman": 0.030910636310183755
+    },
+    "human:dede2020:HT-29": {
+      "n": 89,
+      "pos": 5,
+      "auroc": 0.6571428571428571,
+      "mf_auroc": 0.75,
+      "nonpara_auroc": NaN,
+      "auprc": 0.1457839262187088,
+      "lift_1pct": 0.0,
+      "spearman": 0.10284303711270006
+    },
+    "human:flister2025:A549": {
+      "n": 1178,
+      "pos": 35,
+      "auroc": 0.5672790901137358,
+      "mf_auroc": 0.6058394160583942,
+      "nonpara_auroc": NaN,
+      "auprc": 0.06161686332844823,
+      "lift_1pct": 2.8047619047619046,
+      "spearman": 0.05327856377545858
+    },
+    "human:flister2025:DETROIT562": {
+      "n": 1214,
+      "pos": 31,
+      "auroc": 0.6799280124342159,
+      "mf_auroc": 0.6803874092009685,
+      "nonpara_auroc": NaN,
+      "auprc": 0.07094574119792471,
+      "lift_1pct": 3.2634408602150535,
+      "spearman": 0.05939432059294994
+    },
+    "human:flister2025:HSC2": {
+      "n": 1393,
+      "pos": 23,
+      "auroc": 0.7158362424627103,
+      "mf_auroc": 0.6425992779783394,
+      "nonpara_auroc": NaN,
+      "auprc": 0.06185516198499523,
+      "lift_1pct": 4.326086956521739,
+      "spearman": 0.02471181024742629
+    },
+    "human:flister2025:HT29": {
+      "n": 1326,
+      "pos": 58,
+      "auroc": 0.7034564342434461,
+      "mf_auroc": 0.6685022026431718,
+      "nonpara_auroc": NaN,
+      "auprc": 0.10602107434729295,
+      "lift_1pct": 0.0,
+      "spearman": 0.06004192843523169
+    },
+    "human:flister2025:LK2": {
+      "n": 1222,
+      "pos": 7,
+      "auroc": 0.6571428571428571,
+      "mf_auroc": 0.6428571428571429,
+      "nonpara_auroc": NaN,
+      "auprc": 0.03887993367335054,
+      "lift_1pct": 14.547619047619047,
+      "spearman": 0.001739616516673283
+    },
+    "human:flister2025:LS180": {
+      "n": 1245,
+      "pos": 45,
+      "auroc": 0.5716481481481481,
+      "mf_auroc": 0.5462068965517242,
+      "nonpara_auroc": NaN,
+      "auprc": 0.053397731773130314,
+      "lift_1pct": 0.0,
+      "spearman": 0.02004857880474948
+    },
+    "human:flister2025:LS513": {
+      "n": 1225,
+      "pos": 16,
+      "auroc": 0.5002584780810587,
+      "mf_auroc": 0.42738589211618255,
+      "nonpara_auroc": NaN,
+      "auprc": 0.01544319836427958,
+      "lift_1pct": 0.0,
+      "spearman": -0.037861421893390305
+    },
+    "human:flister2025:MDAMB231": {
+      "n": 1205,
+      "pos": 22,
+      "auroc": 0.671866594943518,
+      "mf_auroc": 0.7396449704142012,
+      "nonpara_auroc": NaN,
+      "auprc": 0.06021462452963822,
+      "lift_1pct": 0.0,
+      "spearman": 0.05135880268362219
+    },
+    "human:flister2025:MIAPACA2": {
+      "n": 1290,
+      "pos": 41,
+      "auroc": 0.6166689449120272,
+      "mf_auroc": 0.6523668639053254,
+      "nonpara_auroc": NaN,
+      "auprc": 0.09270933303040879,
+      "lift_1pct": 2.4202626641651035,
+      "spearman": 0.07368045257034615
+    },
+    "human:flister2025:MKN74": {
+      "n": 1284,
+      "pos": 45,
+      "auroc": 0.5946731234866828,
+      "mf_auroc": 0.6325648414985591,
+      "nonpara_auroc": NaN,
+      "auprc": 0.06498101978424886,
+      "lift_1pct": 2.194871794871795,
+      "spearman": 0.08211761516049743
+    },
+    "human:flister2025:NCIH1299": {
+      "n": 1205,
+      "pos": 6,
+      "auroc": 0.8422296358076174,
+      "mf_auroc": 0.6647727272727273,
+      "nonpara_auroc": NaN,
+      "auprc": 0.03239964200518198,
+      "lift_1pct": 0.0,
+      "spearman": 0.007831392108261165
+    },
+    "human:flister2025:NCIH2087": {
+      "n": 1213,
+      "pos": 8,
+      "auroc": 0.5440871369294605,
+      "mf_auroc": 0.3333333333333333,
+      "nonpara_auroc": NaN,
+      "auprc": 0.034901248033741256,
+      "lift_1pct": 12.635416666666666,
+      "spearman": 0.008419393639710709
+    },
+    "human:flister2025:PANC1": {
+      "n": 1354,
+      "pos": 70,
+      "auroc": 0.5575545171339564,
+      "mf_auroc": 0.5395308427454387,
+      "nonpara_auroc": 0.5222222222222223,
+      "auprc": 0.07621031461668473,
+      "lift_1pct": 1.3816326530612244,
+      "spearman": 0.04026196485947672
+    },
+    "human:flister2025:RKO": {
+      "n": 1305,
+      "pos": 29,
+      "auroc": 0.6419846503080748,
+      "mf_auroc": 0.6112115732368897,
+      "nonpara_auroc": NaN,
+      "auprc": 0.05744551536921869,
+      "lift_1pct": 0.0,
+      "spearman": 0.03452477178391422
+    },
+    "human:flister2025:SNU1": {
+      "n": 1285,
+      "pos": 41,
+      "auroc": 0.593482864089091,
+      "mf_auroc": 0.5700787401574803,
+      "nonpara_auroc": NaN,
+      "auprc": 0.05615219910898422,
+      "lift_1pct": 2.410881801125704,
+      "spearman": 0.02743222049584498
+    },
+    "human:flister2025:SW1463": {
+      "n": 1288,
+      "pos": 8,
+      "auroc": 0.6748046875,
+      "mf_auroc": 0.5765765765765766,
+      "nonpara_auroc": NaN,
+      "auprc": 0.03192107781089758,
+      "lift_1pct": 12.384615384615387,
+      "spearman": -0.024226523973547284
+    },
+    "human:flister2025:T84": {
+      "n": 1212,
+      "pos": 26,
+      "auroc": 0.6136009858606823,
+      "mf_auroc": 0.6417525773195877,
+      "nonpara_auroc": NaN,
+      "auprc": 0.053978519083363964,
+      "lift_1pct": 0.0,
+      "spearman": 0.08882533660982322
+    },
+    "human:han2017:K562": {
+      "n": 1087,
+      "pos": 7,
+      "auroc": 0.44497354497354497,
+      "mf_auroc": 0.4175824175824176,
+      "nonpara_auroc": 0.5293436293436293,
+      "auprc": 0.007319031235818273,
+      "lift_1pct": 0.0,
+      "spearman": 0.007692639158262073
+    },
+    "human:harle2025:A-375|ACH-000219": {
+      "n": 43,
+      "pos": 6,
+      "auroc": 0.8873873873873874,
+      "mf_auroc": 0.9333333333333333,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5362433862433862,
+      "lift_1pct": 7.166666666666667,
+      "spearman": 0.3118393234672305
+    },
+    "human:harle2025:A2058|ACH-000788": {
+      "n": 38,
+      "pos": 7,
+      "auroc": 0.7741935483870968,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.49128873771730913,
+      "lift_1pct": 5.428571428571429,
+      "spearman": 0.3795820111609585
+    },
+    "human:harle2025:AsPC-1|ACH-000222": {
+      "n": 50,
+      "pos": 12,
+      "auroc": 0.8837719298245614,
+      "mf_auroc": 0.9090909090909091,
+      "nonpara_auroc": NaN,
+      "auprc": 0.6827704659748003,
+      "lift_1pct": 4.166666666666667,
+      "spearman": 0.6221848739495797
+    },
+    "human:harle2025:BxPC-3|ACH-000535": {
+      "n": 40,
+      "pos": 8,
+      "auroc": 0.875,
+      "mf_auroc": 0.8,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5763625263625264,
+      "lift_1pct": 5.0,
+      "spearman": 0.5954971857410883
+    },
+    "human:harle2025:C092|NA": {
+      "n": 41,
+      "pos": 6,
+      "auroc": 0.638095238095238,
+      "mf_auroc": 0.75,
+      "nonpara_auroc": NaN,
+      "auprc": 0.3634370015948964,
+      "lift_1pct": 6.833333333333334,
+      "spearman": 0.15522648083623697
+    },
+    "human:harle2025:CFPAC-1|ACH-000138": {
+      "n": 40,
+      "pos": 9,
+      "auroc": 0.8458781362007168,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5643486687604334,
+      "lift_1pct": 4.444444444444445,
+      "spearman": 0.6583489681050658
+    },
+    "human:harle2025:CHL-1|ACH-001024": {
+      "n": 35,
+      "pos": 5,
+      "auroc": 0.58,
+      "mf_auroc": 0.25,
+      "nonpara_auroc": NaN,
+      "auprc": 0.2031724484665661,
+      "lift_1pct": 0.0,
+      "spearman": 0.14761904761904762
+    },
+    "human:harle2025:Capan-1|ACH-000354": {
+      "n": 43,
+      "pos": 9,
+      "auroc": 0.8725490196078431,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.595649055298178,
+      "lift_1pct": 4.777777777777778,
+      "spearman": 0.30912111144669285
+    },
+    "human:harle2025:EBC-1|ACH-000563": {
+      "n": 39,
+      "pos": 10,
+      "auroc": 0.8310344827586207,
+      "mf_auroc": 0.75,
+      "nonpara_auroc": NaN,
+      "auprc": 0.8226495726495726,
+      "lift_1pct": 3.9000000000000004,
+      "spearman": 0.5603238866396761
+    },
+    "human:harle2025:HPAF-II|ACH-000094": {
+      "n": 42,
+      "pos": 10,
+      "auroc": 0.840625,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.7257051282051281,
+      "lift_1pct": 4.2,
+      "spearman": 0.5851227615266186
+    },
+    "human:harle2025:KP-1N|ACH-001107": {
+      "n": 46,
+      "pos": 9,
+      "auroc": 0.7387387387387387,
+      "mf_auroc": 0.625,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5246952786282472,
+      "lift_1pct": 5.111111111111111,
+      "spearman": 0.3465309898242368
+    },
+    "human:harle2025:KP4|ACH-000265": {
+      "n": 39,
+      "pos": 8,
+      "auroc": 0.7983870967741935,
+      "mf_auroc": 0.8333333333333334,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5683150183150183,
+      "lift_1pct": 4.875,
+      "spearman": 0.3066801619433199
+    },
+    "human:harle2025:LCLC-97TM1|ACH-000596": {
+      "n": 41,
+      "pos": 8,
+      "auroc": 0.7083333333333334,
+      "mf_auroc": 0.8333333333333334,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5055272672729569,
+      "lift_1pct": 5.125,
+      "spearman": 0.4066202090592335
+    },
+    "human:harle2025:LK-2|ACH-000769": {
+      "n": 40,
+      "pos": 9,
+      "auroc": 0.931899641577061,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.7720558762225429,
+      "lift_1pct": 4.444444444444445,
+      "spearman": 0.4662288930581614
+    },
+    "human:harle2025:MIA PaCa-2|ACH-000601": {
+      "n": 44,
+      "pos": 9,
+      "auroc": 0.8380952380952381,
+      "mf_auroc": 0.8,
+      "nonpara_auroc": NaN,
+      "auprc": 0.6065678693129672,
+      "lift_1pct": 4.888888888888888,
+      "spearman": 0.45976039464411556
+    },
+    "human:harle2025:NCI-H1299|ACH-000510": {
+      "n": 42,
+      "pos": 11,
+      "auroc": 0.8357771260997068,
+      "mf_auroc": 0.875,
+      "nonpara_auroc": NaN,
+      "auprc": 0.6083286195515298,
+      "lift_1pct": 3.818181818181818,
+      "spearman": 0.52791507981525
+    },
+    "human:harle2025:NCI-H1568|ACH-000869": {
+      "n": 46,
+      "pos": 10,
+      "auroc": 0.7138888888888889,
+      "mf_auroc": 0.6428571428571429,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5119290259963635,
+      "lift_1pct": 4.6000000000000005,
+      "spearman": 0.11193339500462535
+    },
+    "human:harle2025:NCI-H1975|ACH-000587": {
+      "n": 39,
+      "pos": 10,
+      "auroc": 0.8758620689655172,
+      "mf_auroc": 0.6666666666666666,
+      "nonpara_auroc": NaN,
+      "auprc": 0.7507783882783883,
+      "lift_1pct": 3.9000000000000004,
+      "spearman": 0.5281376518218623
+    },
+    "human:harle2025:NCI-H23|ACH-000900": {
+      "n": 49,
+      "pos": 5,
+      "auroc": 0.8909090909090909,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5038095238095238,
+      "lift_1pct": 9.799999999999999,
+      "spearman": 0.30530612244897953
+    },
+    "human:harle2025:SK-MEL-28|ACH-000615": {
+      "n": 50,
+      "pos": 7,
+      "auroc": 0.8039867109634552,
+      "mf_auroc": 0.8,
+      "nonpara_auroc": NaN,
+      "auprc": 0.4323676839156715,
+      "lift_1pct": 7.142857142857142,
+      "spearman": 0.41704681872749094
+    },
+    "human:harle2025:SK-MEL-2|ACH-001190": {
+      "n": 42,
+      "pos": 10,
+      "auroc": 0.88125,
+      "mf_auroc": 0.8,
+      "nonpara_auroc": NaN,
+      "auprc": 0.773919413919414,
+      "lift_1pct": 4.2,
+      "spearman": 0.5504416173729845
+    },
+    "human:harle2025:SK-MEL-5|ACH-000730": {
+      "n": 47,
+      "pos": 6,
+      "auroc": 0.8739837398373984,
+      "mf_auroc": 0.6666666666666666,
+      "nonpara_auroc": NaN,
+      "auprc": 0.502991452991453,
+      "lift_1pct": 7.833333333333334,
+      "spearman": 0.29567530064754854
+    },
+    "human:harle2025:SK-MES-1|ACH-000665": {
+      "n": 46,
+      "pos": 11,
+      "auroc": 0.8415584415584415,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.7055465367965368,
+      "lift_1pct": 4.181818181818182,
+      "spearman": 0.4756706753006475
+    },
+    "human:harle2025:SU.86.86|ACH-000114": {
+      "n": 36,
+      "pos": 8,
+      "auroc": 0.7946428571428571,
+      "mf_auroc": 0.6666666666666666,
+      "nonpara_auroc": NaN,
+      "auprc": 0.6307742910684087,
+      "lift_1pct": 4.5,
+      "spearman": 0.5191763191763192
+    },
+    "human:herken2026:K562": {
+      "n": 1410,
+      "pos": 48,
+      "auroc": 0.6354319627998042,
+      "mf_auroc": 0.6170212765957447,
+      "nonpara_auroc": 0.6276751960508639,
+      "auprc": 0.08812950407977993,
+      "lift_1pct": 4.196428571428571,
+      "spearman": 0.08257565366115324
+    },
+    "human:horlbeck2018:JURKAT": {
+      "n": 2290,
+      "pos": 31,
+      "auroc": 0.6223278927301547,
+      "mf_auroc": 0.600739371534196,
+      "nonpara_auroc": 0.6225749307123061,
+      "auprc": 0.04274808061171152,
+      "lift_1pct": 6.423562412342216,
+      "spearman": 0.030285148194798103
+    },
+    "human:horlbeck2018:K562": {
+      "n": 3141,
+      "pos": 170,
+      "auroc": 0.6261528105015146,
+      "mf_auroc": 0.6109183437427712,
+      "nonpara_auroc": 0.6268513744000634,
+      "auprc": 0.11351761297206718,
+      "lift_1pct": 5.960151802656546,
+      "spearman": 0.06393456180344298
+    },
+    "human:ito2021:GI-1": {
+      "n": 1126,
+      "pos": 5,
+      "auroc": 0.4271186440677966,
+      "mf_auroc": 0.463768115942029,
+      "nonpara_auroc": NaN,
+      "auprc": 0.005188362165474894,
+      "lift_1pct": 0.0,
+      "spearman": -0.056738377612223355
+    },
+    "human:ito2021:HSC-5": {
+      "n": 1091,
+      "pos": 7,
+      "auroc": 0.4847127042698998,
+      "mf_auroc": 0.4864864864864865,
+      "nonpara_auroc": NaN,
+      "auprc": 0.006710860252768688,
+      "lift_1pct": 0.0,
+      "spearman": -0.14107917578767484
+    },
+    "human:ito2021:Hs 944.T": {
+      "n": 1092,
+      "pos": 8,
+      "auroc": 0.4154750922509225,
+      "mf_auroc": 0.17777777777777778,
+      "nonpara_auroc": NaN,
+      "auprc": 0.006636050369376473,
+      "lift_1pct": 0.0,
+      "spearman": -0.15071775028603876
+    },
+    "human:ito2021:MEL-JUSO": {
+      "n": 1088,
+      "pos": 6,
+      "auroc": 0.48598274799753544,
+      "mf_auroc": 0.45614035087719296,
+      "nonpara_auroc": NaN,
+      "auprc": 0.006259866886011334,
+      "lift_1pct": 0.0,
+      "spearman": -0.16954372262639877
+    },
+    "human:ito2021:PaTu 8988s": {
+      "n": 1056,
+      "pos": 6,
+      "auroc": 0.4226984126984127,
+      "mf_auroc": 0.39344262295081966,
+      "nonpara_auroc": NaN,
+      "auprc": 0.005526398382516488,
+      "lift_1pct": 0.0,
+      "spearman": -0.10369701467046183
+    },
+    "human:najm2023:Reh": {
+      "n": 657,
+      "pos": 7,
+      "auroc": 0.7468131868131868,
+      "mf_auroc": 0.8157894736842105,
+      "nonpara_auroc": 0.6583987441130298,
+      "auprc": 0.19161985779218926,
+      "lift_1pct": 26.816326530612244,
+      "spearman": 0.028576303167370264
+    },
+    "human:najm2023:THP-1": {
+      "n": 663,
+      "pos": 5,
+      "auroc": 0.731306990881459,
+      "mf_auroc": 0.5957446808510638,
+      "nonpara_auroc": NaN,
+      "auprc": 0.1155303101744291,
+      "lift_1pct": 18.942857142857143,
+      "spearman": 0.03631290482980163
+    },
+    "human:parrish2021:HeLa": {
+      "n": 195,
+      "pos": 8,
+      "auroc": 0.7827540106951871,
+      "mf_auroc": 0.7142857142857143,
+      "nonpara_auroc": NaN,
+      "auprc": 0.27484493652971914,
+      "lift_1pct": 12.1875,
+      "spearman": 0.20850151321432614
+    },
+    "human:parrish2021:PC-9": {
+      "n": 179,
+      "pos": 5,
+      "auroc": 0.7149425287356321,
+      "mf_auroc": 0.7692307692307693,
+      "nonpara_auroc": NaN,
+      "auprc": 0.07329496221173087,
+      "lift_1pct": 0.0,
+      "spearman": 0.07202309961709874
+    },
+    "human:shen2017:A549": {
+      "n": 135,
+      "pos": 18,
+      "auroc": 0.48005698005698005,
+      "mf_auroc": 0.3076923076923077,
+      "nonpara_auroc": 0.4797979797979798,
+      "auprc": 0.13090039130412273,
+      "lift_1pct": 0.0,
+      "spearman": 0.06022827041264268
+    },
+    "human:shen2017:HELA": {
+      "n": 138,
+      "pos": 8,
+      "auroc": 0.5855769230769231,
+      "mf_auroc": 0.42857142857142855,
+      "nonpara_auroc": 0.5898760330578512,
+      "auprc": 0.07946825806437316,
+      "lift_1pct": 0.0,
+      "spearman": 0.05011769701978816
+    },
+    "human:simpson2023:K562": {
+      "n": 3211,
+      "pos": 17,
+      "auroc": 0.6260267413164389,
+      "mf_auroc": 0.6714285714285714,
+      "nonpara_auroc": 0.626952006061614,
+      "auprc": 0.025741977715540033,
+      "lift_1pct": 17.707720588235293,
+      "spearman": -0.008619245744819199
+    },
+    "human:spidr2025:RPE1": {
+      "n": 6944,
+      "pos": 19,
+      "auroc": 0.8124795743872316,
+      "mf_auroc": 0.7995255041518387,
+      "nonpara_auroc": 0.8133154697562536,
+      "auprc": 0.01051077031550604,
+      "lift_1pct": 0.0,
+      "spearman": -0.02036371996265729
+    },
+    "human:thompson2021:A375": {
+      "n": 145,
+      "pos": 5,
+      "auroc": 0.4142857142857143,
+      "mf_auroc": 0.14285714285714285,
+      "nonpara_auroc": NaN,
+      "auprc": 0.038030125880072575,
+      "lift_1pct": 0.0,
+      "spearman": -0.11250196819398518
+    },
+    "human:thompson2021:MeWo": {
+      "n": 144,
+      "pos": 6,
+      "auroc": 0.4335748792270531,
+      "mf_auroc": 0.2,
+      "nonpara_auroc": NaN,
+      "auprc": 0.04412478224978225,
+      "lift_1pct": 0.0,
+      "spearman": -0.1550036170725826
+    },
+    "human:zhao2018:A549": {
+      "n": 64,
+      "pos": 6,
+      "auroc": 0.5488505747126436,
+      "mf_auroc": 0.0,
+      "nonpara_auroc": 0.45454545454545453,
+      "auprc": 0.18284265698058802,
+      "lift_1pct": 0.0,
+      "spearman": 0.15183150183150182
+    }
+  }
+}

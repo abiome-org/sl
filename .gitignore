@@ -1,0 +1,15 @@
+.venv
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+data
+data/
+results/*.parquet
+results/*.pt
+results/*.npz
+*.egg-info/
+dist/
+build/
