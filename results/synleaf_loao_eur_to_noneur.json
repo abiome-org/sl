@@ -1,0 +1,214 @@
+{
+  "name": "synleaf",
+  "track": "loao_eur_to_noneur",
+  "family": "PoE-VAE + RGCN",
+  "notes": "SynLeaF trained strictly on loao_eur_train, validated on loao_eur_val, zero-shot tested on loao_noneur_test.",
+  "split": "loao_noneur_test",
+  "headline": {
+    "auroc": 0.7113335267501597,
+    "mf_auroc": 0.7071219156273045,
+    "nonpara_auroc": 0.6745867768595041,
+    "auprc": 0.27080007897008834,
+    "lift_1pct": 11.372001563696971,
+    "spearman": 0.06585840700233778
+  },
+  "pooled": {
+    "auroc": 0.7047729307652367,
+    "mf_auroc": 0.6860092940697881,
+    "nonpara_auroc": 0.6745867768595041,
+    "auprc": 0.2799133022535319,
+    "lift_1pct": 11.424096374188004,
+    "spearman": 0.06050535665412786
+  },
+  "ancestries": {
+    "AFR": {
+      "auroc": 0.724694584796543,
+      "mf_auroc": 0.7501190705793205,
+      "nonpara_auroc": 0.6745867768595041,
+      "auprc": 0.2522404381143535,
+      "lift_1pct": 11.26590727157996,
+      "spearman": 0.07676022393970357,
+      "n_screens": 4,
+      "pos": 50
+    },
+    "EAS": {
+      "auroc": 0.6979724687037765,
+      "mf_auroc": 0.6641247606752886,
+      "nonpara_auroc": NaN,
+      "auprc": 0.2893597198258232,
+      "lift_1pct": 11.478095855813981,
+      "spearman": 0.054956590064972,
+      "n_screens": 11,
+      "pos": 165
+    }
+  },
+  "n_screens": 15,
+  "screens": {
+    "human:flister2025:HSC2": {
+      "n": 1393,
+      "pos": 23,
+      "auroc": 0.8350999682640432,
+      "mf_auroc": 0.7707581227436823,
+      "nonpara_auroc": NaN,
+      "auprc": 0.3062955342967683,
+      "lift_1pct": 25.956521739130434,
+      "spearman": -0.013930267915898836,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:LK2": {
+      "n": 1222,
+      "pos": 7,
+      "auroc": 0.7428571428571429,
+      "mf_auroc": 0.6369047619047619,
+      "nonpara_auroc": NaN,
+      "auprc": 0.2249409859462439,
+      "lift_1pct": 29.095238095238095,
+      "spearman": -0.005270813833643291,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:MKN74": {
+      "n": 1284,
+      "pos": 45,
+      "auroc": 0.5932920814276746,
+      "mf_auroc": 0.5994236311239193,
+      "nonpara_auroc": NaN,
+      "auprc": 0.18993775078021555,
+      "lift_1pct": 13.16923076923077,
+      "spearman": 0.0038159908146025686,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:RKO": {
+      "n": 1305,
+      "pos": 29,
+      "auroc": 0.6968706085828559,
+      "mf_auroc": 0.7215189873417721,
+      "nonpara_auroc": NaN,
+      "auprc": 0.22981713913058216,
+      "lift_1pct": 17.307692307692307,
+      "spearman": -0.00839903120809685,
+      "ancestry": "AFR"
+    },
+    "human:flister2025:SNU1": {
+      "n": 1285,
+      "pos": 41,
+      "auroc": 0.6625950905811309,
+      "mf_auroc": 0.7165354330708661,
+      "nonpara_auroc": NaN,
+      "auprc": 0.1511106909194333,
+      "lift_1pct": 12.05440900562852,
+      "spearman": 0.013370852394066981,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:EBC-1|ACH-000563": {
+      "n": 39,
+      "pos": 10,
+      "auroc": 0.7758620689655172,
+      "mf_auroc": 0.8333333333333334,
+      "nonpara_auroc": NaN,
+      "auprc": 0.6158836056416701,
+      "lift_1pct": 3.9000000000000004,
+      "spearman": 0.21133603238866397,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:KP4|ACH-000265": {
+      "n": 39,
+      "pos": 8,
+      "auroc": 0.8709677419354839,
+      "mf_auroc": 0.6666666666666666,
+      "nonpara_auroc": NaN,
+      "auprc": 0.6762434123847167,
+      "lift_1pct": 4.875,
+      "spearman": 0.24412955465587047,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:LK-2|ACH-000769": {
+      "n": 40,
+      "pos": 9,
+      "auroc": 0.8673835125448028,
+      "mf_auroc": 0.8181818181818182,
+      "nonpara_auroc": NaN,
+      "auprc": 0.7315343915343916,
+      "lift_1pct": 4.444444444444445,
+      "spearman": 0.22945590994371484,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:NCI-H23|ACH-000900": {
+      "n": 49,
+      "pos": 5,
+      "auroc": 0.8454545454545455,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.5237037037037038,
+      "lift_1pct": 9.799999999999999,
+      "spearman": 0.19979591836734692,
+      "ancestry": "AFR"
+    },
+    "human:ito2021:GI-1": {
+      "n": 1126,
+      "pos": 5,
+      "auroc": 0.5800178412132025,
+      "mf_auroc": 0.6086956521739131,
+      "nonpara_auroc": NaN,
+      "auprc": 0.010779720605332815,
+      "lift_1pct": 0.0,
+      "spearman": 0.02555494370116569,
+      "ancestry": "EAS"
+    },
+    "human:ito2021:HSC-5": {
+      "n": 1091,
+      "pos": 7,
+      "auroc": 0.31813389562467054,
+      "mf_auroc": 0.2972972972972973,
+      "nonpara_auroc": NaN,
+      "auprc": 0.005017031596342847,
+      "lift_1pct": 0.0,
+      "spearman": -0.09878136646525214,
+      "ancestry": "EAS"
+    },
+    "human:najm2023:THP-1": {
+      "n": 663,
+      "pos": 5,
+      "auroc": 0.5878419452887538,
+      "mf_auroc": 0.44680851063829785,
+      "nonpara_auroc": NaN,
+      "auprc": 0.016143762674199043,
+      "lift_1pct": 0.0,
+      "spearman": 0.0016618537690563484,
+      "ancestry": "EAS"
+    },
+    "human:parrish2021:HeLa": {
+      "n": 195,
+      "pos": 8,
+      "auroc": 0.7540106951871658,
+      "mf_auroc": 0.5714285714285714,
+      "nonpara_auroc": NaN,
+      "auprc": 0.2202458884112789,
+      "lift_1pct": 12.1875,
+      "spearman": 0.11545420705950896,
+      "ancestry": "AFR"
+    },
+    "human:parrish2021:PC-9": {
+      "n": 179,
+      "pos": 5,
+      "auroc": 0.8873563218390804,
+      "mf_auroc": 0.7692307692307693,
+      "nonpara_auroc": NaN,
+      "auprc": 0.3672558139534884,
+      "lift_1pct": 17.900000000000002,
+      "spearman": 0.11651497081162514,
+      "ancestry": "EAS"
+    },
+    "human:shen2017:HELA": {
+      "n": 138,
+      "pos": 8,
+      "auroc": 0.6528846153846154,
+      "mf_auroc": 0.7857142857142857,
+      "nonpara_auroc": 0.6745867768595041,
+      "auprc": 0.11231712207137631,
+      "lift_1pct": 0.0,
+      "spearman": 0.1029363751144435,
+      "ancestry": "AFR"
+    }
+  },
+  "symmetry_max_diff": 0.0
+}

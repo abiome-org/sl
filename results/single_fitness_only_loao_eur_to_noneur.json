@@ -1,0 +1,213 @@
+{
+  "name": "single_fitness_only",
+  "track": "loao_eur_to_noneur",
+  "family": "control",
+  "notes": "-(fit_a + fit_b)",
+  "split": "loao_noneur_test",
+  "headline": {
+    "auroc": 0.632147939530336,
+    "mf_auroc": 0.5135151445407999,
+    "nonpara_auroc": 0.7665289256198347,
+    "auprc": 0.12993665877056287,
+    "lift_1pct": 3.6356581212598913,
+    "spearman": 0.046511688331031656
+  },
+  "pooled": {
+    "auroc": 0.6275508452689094,
+    "mf_auroc": 0.5582323231871577,
+    "nonpara_auroc": 0.7665289256198347,
+    "auprc": 0.13200913627284983,
+    "lift_1pct": 4.042167257404274,
+    "spearman": 0.04895133370112009
+  },
+  "ancestries": {
+    "AFR": {
+      "auroc": 0.641510205308136,
+      "mf_auroc": 0.42244585435168347,
+      "nonpara_auroc": 0.7665289256198347,
+      "auprc": 0.12571593061240202,
+      "lift_1pct": 2.8077772127429785,
+      "spearman": 0.04154320018189809,
+      "n_screens": 4,
+      "pos": 50
+    },
+    "EAS": {
+      "auroc": 0.6227856737525361,
+      "mf_auroc": 0.6045844347299163,
+      "nonpara_auroc": NaN,
+      "auprc": 0.13415738692872373,
+      "lift_1pct": 4.463539029776804,
+      "spearman": 0.05148017648016523,
+      "n_screens": 11,
+      "pos": 165
+    }
+  },
+  "n_screens": 15,
+  "screens": {
+    "human:flister2025:HSC2": {
+      "n": 1393,
+      "pos": 23,
+      "auroc": 0.7583306886702634,
+      "mf_auroc": 0.5740072202166066,
+      "nonpara_auroc": NaN,
+      "auprc": 0.1415903711857645,
+      "lift_1pct": 8.652173913043478,
+      "spearman": -0.0655150562872955,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:LK2": {
+      "n": 1222,
+      "pos": 7,
+      "auroc": 0.7756613756613756,
+      "mf_auroc": 0.5892857142857143,
+      "nonpara_auroc": NaN,
+      "auprc": 0.08183173685885274,
+      "lift_1pct": 0.0,
+      "spearman": 0.09056989605344713,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:MKN74": {
+      "n": 1284,
+      "pos": 45,
+      "auroc": 0.6472244641736167,
+      "mf_auroc": 0.6181556195965417,
+      "nonpara_auroc": NaN,
+      "auprc": 0.13771808359736992,
+      "lift_1pct": 8.77948717948718,
+      "spearman": 0.022110240698329647,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:RKO": {
+      "n": 1305,
+      "pos": 29,
+      "auroc": 0.669576262025727,
+      "mf_auroc": 0.569620253164557,
+      "nonpara_auroc": NaN,
+      "auprc": 0.1351619025859787,
+      "lift_1pct": 6.923076923076923,
+      "spearman": -0.05481065567423918,
+      "ancestry": "AFR"
+    },
+    "human:flister2025:SNU1": {
+      "n": 1285,
+      "pos": 41,
+      "auroc": 0.6198925574464748,
+      "mf_auroc": 0.5968503937007874,
+      "nonpara_auroc": NaN,
+      "auprc": 0.10066092750979819,
+      "lift_1pct": 4.821763602251408,
+      "spearman": -0.07202132106373217,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:EBC-1|ACH-000563": {
+      "n": 39,
+      "pos": 10,
+      "auroc": 0.6068965517241379,
+      "mf_auroc": 0.6666666666666666,
+      "nonpara_auroc": NaN,
+      "auprc": 0.33123677248677247,
+      "lift_1pct": 0.0,
+      "spearman": 0.2963562753036438,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:KP4|ACH-000265": {
+      "n": 39,
+      "pos": 8,
+      "auroc": 0.6129032258064516,
+      "mf_auroc": 0.5,
+      "nonpara_auroc": NaN,
+      "auprc": 0.26480990469664567,
+      "lift_1pct": 0.0,
+      "spearman": 0.4977732793522267,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:LK-2|ACH-000769": {
+      "n": 40,
+      "pos": 9,
+      "auroc": 0.34050179211469533,
+      "mf_auroc": 0.7272727272727273,
+      "nonpara_auroc": NaN,
+      "auprc": 0.1852307942220223,
+      "lift_1pct": 0.0,
+      "spearman": 0.13921200750469045,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:NCI-H23|ACH-000900": {
+      "n": 49,
+      "pos": 5,
+      "auroc": 0.509090909090909,
+      "mf_auroc": 0.14285714285714285,
+      "nonpara_auroc": NaN,
+      "auprc": 0.1281321963674905,
+      "lift_1pct": 0.0,
+      "spearman": 0.1689795918367347,
+      "ancestry": "AFR"
+    },
+    "human:ito2021:GI-1": {
+      "n": 1126,
+      "pos": 5,
+      "auroc": 0.41552185548617304,
+      "mf_auroc": 0.463768115942029,
+      "nonpara_auroc": NaN,
+      "auprc": 0.006232944518388617,
+      "lift_1pct": 0.0,
+      "spearman": -0.11562700137588434,
+      "ancestry": "EAS"
+    },
+    "human:ito2021:HSC-5": {
+      "n": 1091,
+      "pos": 7,
+      "auroc": 0.5693199789140748,
+      "mf_auroc": 0.5675675675675675,
+      "nonpara_auroc": NaN,
+      "auprc": 0.008307414726364414,
+      "lift_1pct": 0.0,
+      "spearman": -0.06008303370961987,
+      "ancestry": "EAS"
+    },
+    "human:najm2023:THP-1": {
+      "n": 663,
+      "pos": 5,
+      "auroc": 0.6747720364741642,
+      "mf_auroc": 0.723404255319149,
+      "nonpara_auroc": NaN,
+      "auprc": 0.07099732776606117,
+      "lift_1pct": 18.942857142857143,
+      "spearman": 0.0063950900044519214,
+      "ancestry": "EAS"
+    },
+    "human:parrish2021:HeLa": {
+      "n": 195,
+      "pos": 8,
+      "auroc": 0.5775401069518716,
+      "mf_auroc": 0.6428571428571429,
+      "nonpara_auroc": NaN,
+      "auprc": 0.05866903026981105,
+      "lift_1pct": 0.0,
+      "spearman": 0.133057663985499,
+      "ancestry": "AFR"
+    },
+    "human:parrish2021:PC-9": {
+      "n": 179,
+      "pos": 5,
+      "auroc": 0.7183908045977011,
+      "mf_auroc": 0.6153846153846154,
+      "nonpara_auroc": NaN,
+      "auprc": 0.09285900358189514,
+      "lift_1pct": 0.0,
+      "spearman": 0.013582540111806995,
+      "ancestry": "EAS"
+    },
+    "human:shen2017:HELA": {
+      "n": 138,
+      "pos": 8,
+      "auroc": 0.7567307692307692,
+      "mf_auroc": 0.14285714285714285,
+      "nonpara_auroc": 0.7665289256198347,
+      "auprc": 0.17286801032162905,
+      "lift_1pct": 0.0,
+      "spearman": 0.03273369879152216,
+      "ancestry": "AFR"
+    }
+  }
+}

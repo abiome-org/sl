@@ -18,9 +18,16 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from sl.ancestry import (
+    build_loao_splits,
+    build_msk_paralog_clinical_pairs,
+    evaluate_loao,
+    evaluate_msk_clinical_paralog,
+)
 from sl.corpus import (
     MODE_KO,
     NUM_MODES,
+    PAIR_FEAT_DIM,
     SP_TO_ID,
     SPECIES_LIST,
     PrincipiaUniverse,
@@ -153,7 +160,7 @@ class PrincipiaModel(nn.Module):
         n_contexts: int,
         n_corpora: int,
         n_viab: int,
-        d_pair: int = 20,
+        d_pair: int = PAIR_FEAT_DIM,
     ) -> None:
         super().__init__()
         self.cfg = cfg
@@ -966,11 +973,14 @@ def _precompute_split_pair_feats(
     universal_only: bool = False,
 ) -> dict[str, np.ndarray]:
     out: dict[str, np.ndarray] = {}
+    has_ctx = "context" in df.columns
     for sp in SPECIES_LIST:
         sub = df.filter(pl.col("species") == sp)
         if sub.height > 0:
+            ctxs = sub["context"].to_list() if has_ctx else None
             out[sp] = uni.extract_pair_features(
-                sp, sub["gene_a"].to_list(), sub["gene_b"].to_list(), universal_only=universal_only
+                sp, sub["gene_a"].to_list(), sub["gene_b"].to_list(),
+                universal_only=universal_only, contexts=ctxs,
             )
     return out
 
@@ -1044,12 +1054,14 @@ def predict_sl_df(
     return preds
 
 
-def _eval_subset(vp: np.ndarray, val_df: pl.DataFrame) -> dict[str, float]:
-    full_val = load_split("val")
+def _eval_subset(vp: np.ndarray, val_df: pl.DataFrame, val_split_name: str = "val") -> dict[str, float]:
+    if val_split_name.startswith("loao_"):
+        return evaluate_loao(vp, split=val_split_name)["headline"]
+    full_val = load_split(val_split_name)
     if len(vp) == len(full_val):
-        return evaluate(vp, split="val")["headline"]
+        return evaluate(vp, split=val_split_name)["headline"]
     pred_df = pl.DataFrame({"row_id": val_df["row_id"], "pred": np.asarray(vp, dtype=np.float64)})
-    res = evaluate(pred_df, split="val")
+    res = evaluate(pred_df, split=val_split_name)
     sps = sorted(set(val_df["species"].to_list()) & set(res["species"].keys()) & set(HEADLINE_SPECIES))
     if not sps:
         return res["headline"]
@@ -1057,6 +1069,128 @@ def _eval_subset(vp: np.ndarray, val_df: pl.DataFrame) -> dict[str, float]:
         m: float(np.nanmean([res["species"][sp][m] for sp in sps]))
         for m in ("auroc", "mf_auroc", "nonpara_auroc", "auprc", "lift_1pct", "spearman")
     }
+
+
+def _fitness_matched_probs(y: np.ndarray, fa: np.ndarray, fb: np.ndarray, n_bins: int = 6) -> np.ndarray:
+    """Distribution-matched negative sampling weights aligned to positive (min_fit, max_fit) quantiles."""
+    neg_i = np.flatnonzero(y == 0)
+    pos_i = np.flatnonzero(y == 1)
+    if len(neg_i) == 0:
+        return np.empty(0, dtype=np.float64)
+    if len(pos_i) < 10:
+        return np.full(len(neg_i), 1.0 / len(neg_i), dtype=np.float64)
+    f_lo = np.minimum(fa, fb)
+    f_hi = np.maximum(fa, fb)
+    fin = np.isfinite(f_lo) & np.isfinite(f_hi)
+    if fin[pos_i].sum() < 10 or fin[neg_i].sum() < 10:
+        return np.full(len(neg_i), 1.0 / len(neg_i), dtype=np.float64)
+    q_lo = np.unique(np.quantile(f_lo[fin], np.linspace(0, 1, n_bins + 1)[1:-1]))
+    q_hi = np.unique(np.quantile(f_hi[fin], np.linspace(0, 1, n_bins + 1)[1:-1]))
+    b_all = np.where(
+        fin,
+        np.searchsorted(q_lo, f_lo, side="right") * (len(q_hi) + 1) + np.searchsorted(q_hi, f_hi, side="right"),
+        -1,
+    )
+    pos_cnt: dict[int, int] = {}
+    for b in b_all[pos_i]:
+        pos_cnt[int(b)] = pos_cnt.get(int(b), 0) + 1
+    neg_cnt: dict[int, int] = {}
+    for b in b_all[neg_i]:
+        neg_cnt[int(b)] = neg_cnt.get(int(b), 0) + 1
+    w = np.empty(len(neg_i), dtype=np.float64)
+    for k, idx in enumerate(neg_i):
+        b = int(b_all[idx])
+        pc = pos_cnt.get(b, 0)
+        nc = max(1, neg_cnt.get(b, 1))
+        w[k] = (pc + 0.05) / nc
+    w /= w.sum()
+    return w
+
+
+@torch.no_grad()
+def _precompute_pool_inv(
+    model: PrincipiaModel,
+    X_u_gpu: torch.Tensor,
+    X_s_gpu: torch.Tensor,
+    pool: dict[str, Any],
+    device: torch.device,
+    universal_only: bool = True,
+) -> torch.Tensor:
+    """Precompute frozen coordinate-free `inv_in` tensor for all pairs in one species pool."""
+    model.eval()
+    sp_id = int(pool["sp_id"])
+    ia = pool["ia"]
+    ib = pool["ib"]
+    pf = pool["pf"]
+    uniq = np.unique(np.concatenate([ia, ib]))
+    u2l = {int(g): i for i, g in enumerate(uniq)}
+    la = np.array([u2l[int(g)] for g in ia], dtype=np.int64)
+    lb = np.array([u2l[int(g)] for g in ib], dtype=np.int64)
+
+    U_all, Q_all, Z_all = [], [], []
+    mode_ko = model.mode_emb.weight[MODE_KO].unsqueeze(0)
+    for s0 in range(0, len(uniq), 512):
+        ug = torch.from_numpy(uniq[s0:s0 + 512]).to(device)
+        sp_t = torch.full((len(ug),), sp_id, device=device, dtype=torch.long)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            u_g, q_g = model.encode_genes(X_u_gpu[ug], X_s_gpu[ug], universal_only=universal_only)
+            z0 = model.basal_state(sp_t)
+            z_g = model.equilibrate(z0, u_g + mode_ko)
+        U_all.append(u_g)
+        Q_all.append(q_g)
+        Z_all.append(z_g)
+    U_u = torch.cat(U_all, dim=0)
+    Q_u = torch.cat(Q_all, dim=0)
+    Z_u = torch.cat(Z_all, dim=0)
+    z0_one = model.basal_state(torch.tensor([sp_id], device=device, dtype=torch.long))
+
+    n = len(ia)
+    inv_out = torch.empty((n, 16 + pf.shape[1]), device=device, dtype=torch.float32)
+    bs = 2048 if model.cfg.d_model <= 320 else 1024
+    for s0 in range(0, n, bs):
+        s1 = min(n, s0 + bs)
+        ta = torch.from_numpy(la[s0:s1]).to(device)
+        tb = torch.from_numpy(lb[s0:s1]).to(device)
+        tpf = torch.from_numpy(pf[s0:s1]).to(device)
+        sp_t = torch.full((s1 - s0,), sp_id, device=device, dtype=torch.long)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            inv_b, _, _ = model.extract_sl_pair_repr(
+                U_u[ta], U_u[tb], Q_u[ta], Q_u[tb], sp_t, tpf,
+                z0=z0_one.expand(s1 - s0, -1, -1), z_a=Z_u[ta], z_b=Z_u[tb],
+                universal_only=universal_only,
+            )
+        inv_out[s0:s1] = inv_b.float()
+    return inv_out
+
+
+def _stratified_rank_loss(
+    lf: torch.Tensor,
+    ty: torch.Tensor,
+    tpara: torch.Tensor,
+    tscr: torch.Tensor,
+) -> torch.Tensor:
+    """Global + non-paralog + within-paralog + within-screen pairwise ranking loss."""
+    pos_m = ty > 0.5
+    neg_m = ~pos_m
+    if not pos_m.any() or not neg_m.any():
+        return torch.zeros((), device=lf.device)
+    loss_all = F.softplus(-(lf[pos_m].unsqueeze(1) - lf[neg_m].unsqueeze(0))).mean()
+
+    np_p, np_n = pos_m & (~tpara), neg_m & (~tpara)
+    loss_np = F.softplus(-(lf[np_p].unsqueeze(1) - lf[np_n].unsqueeze(0))).mean() if np_p.any() and np_n.any() else torch.zeros((), device=lf.device)
+
+    pa_p, pa_n = pos_m & tpara, neg_m & tpara
+    loss_pa = F.softplus(-(lf[pa_p].unsqueeze(1) - lf[pa_n].unsqueeze(0))).mean() if pa_p.any() and pa_n.any() else torch.zeros((), device=lf.device)
+
+    # Exact within-screen ranking prevents cross-screen paralog/fitness shortcuts
+    same_scr = (tscr[pos_m].unsqueeze(1) == tscr[neg_m].unsqueeze(0))
+    if same_scr.any():
+        diff_scr = lf[pos_m].unsqueeze(1) - lf[neg_m].unsqueeze(0)
+        loss_scr = F.softplus(-diff_scr[same_scr]).mean()
+    else:
+        loss_scr = torch.zeros((), device=lf.device)
+
+    return 0.35 * loss_all + 0.55 * loss_np + 0.45 * loss_pa + 0.50 * loss_scr
 
 
 def finetune_sl(
@@ -1073,8 +1207,15 @@ def finetune_sl(
     universal_only: bool = False,
     compile_model: bool = True,
     seed: int = 0,
+    val_split_name: str = "val",
+    bb_lr_override: float | None = None,
+    sp_wd_override: float | None = None,
 ) -> dict[str, torch.Tensor]:
-    """L2-SP anchored SL fine-tuning preserving the pretrained perturbation world model."""
+    """L2-SP anchored SL fine-tuning with fitness-matched + within-screen/subtype stratified ranking.
+
+    On `universal_only=True` (cross-species zero-shot), the pretrained world-model backbone is frozen
+    so yeast updates cannot drift high-dimensional representations away from cross-species geometry.
+    """
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
     cfg = model.cfg
@@ -1089,26 +1230,75 @@ def finetune_sl(
         neg_i = np.flatnonzero(y == 0)
         if len(pos_i) < 10 or len(neg_i) < 50:
             continue
-        max_neg = min(len(neg_i), max(40_000, len(pos_i) * 8))
+
+        is_para_all = sub["is_paralog"].fill_null(False).to_numpy().astype(bool)
+        pos_para_rate = float(is_para_all[pos_i].mean()) if len(pos_i) else 0.0
+        fa_all = sub["fit_a"].to_numpy().astype(np.float64)
+        fb_all = sub["fit_b"].to_numpy().astype(np.float64)
+
+        max_neg = min(len(neg_i), max(50_000, len(pos_i) * 10))
         if len(neg_i) > max_neg:
-            fa = np.nan_to_num(sub["fit_a"].to_numpy()[neg_i], nan=0.0)
-            fb = np.nan_to_num(sub["fit_b"].to_numpy()[neg_i], nan=0.0)
-            hard_score = -(np.minimum(fa, fb) + 0.5 * np.maximum(fa, fb))
-            ord_h = np.argsort(-hard_score)
-            n_hard = max_neg // 2
-            hard_sel = neg_i[ord_h[:n_hard]]
-            rest = neg_i[ord_h[n_hard:]]
-            rand_sel = rng.choice(rest, size=max_neg - n_hard, replace=False)
-            keep_neg = np.concatenate([hard_sel, rand_sel])
+            # 1) Match assayed paralog-negative share to species positive paralog rate (prevents 30x yeast inversion!)
+            para_neg = neg_i[is_para_all[neg_i]]
+            para_frac = min(0.25, pos_para_rate) if pos_para_rate >= 0.05 else min(0.01, pos_para_rate * 2.0)
+            n_para_cap = min(len(para_neg), int(max_neg * para_frac))
+            para_sel = rng.choice(para_neg, size=n_para_cap, replace=False) if len(para_neg) > n_para_cap else para_neg
+            used = set(para_sel.tolist())
+            rem_mask = np.array([int(idx) not in used for idx in neg_i], dtype=bool)
+            rem_neg = neg_i[rem_mask]
+            rem_budget = max_neg - len(para_sel)
+            # 2) Fitness-matched negatives matching positive fitness distribution (prevents fitness sign inversion!)
+            n_fm = int(0.45 * rem_budget)
+            if len(rem_neg) > rem_budget:
+                fm_p_full = _fitness_matched_probs(y, fa_all, fb_all)
+                fm_p = fm_p_full[rem_mask]
+                fm_p = fm_p / max(fm_p.sum(), 1e-12)
+                fm_sel = rng.choice(rem_neg, size=n_fm, replace=False, p=fm_p)
+                used.update(fm_sel.tolist())
+                rem2 = np.array([int(idx) for idx in rem_neg if int(idx) not in used], dtype=np.int64)
+                n_unif = rem_budget - len(fm_sel)
+                unif_sel = rng.choice(rem2, size=min(n_unif, len(rem2)), replace=False) if len(rem2) > n_unif else rem2
+                keep_neg = np.concatenate([para_sel, fm_sel, unif_sel])
+            else:
+                keep_neg = np.concatenate([para_sel, rem_neg])
         else:
             keep_neg = neg_i
+
         keep = np.concatenate([pos_i, keep_neg])
         sub_k = sub[keep]
         ga = sub_k["gene_a"].to_list()
         gb = sub_k["gene_b"].to_list()
-        pf = uni.extract_pair_features(sp, ga, gb, universal_only=universal_only)
+        ctxs = sub_k["context"].to_list() if "context" in sub_k.columns else None
+        srcs = sub_k["source"].to_list() if "source" in sub_k.columns else [""] * len(ga)
+        scr_keys = [f"{s}:{c}" for s, c in zip(srcs, ctxs or [""] * len(ga))]
+        uniq_scr = {k: i for i, k in enumerate(sorted(set(scr_keys)))}
+        scr_ids = np.array([uniq_scr[k] for k in scr_keys], dtype=np.int32)
+
+        pf = uni.extract_pair_features(sp, ga, gb, universal_only=universal_only, contexts=ctxs)
         epi = np.nan_to_num(-sub_k["score"].to_numpy().astype(np.float32), nan=0.0)
         epi = np.clip(epi / max(float(np.std(epi)), 1e-4), -5.0, 5.0)
+        n_pos = len(pos_i)
+        n_tot = len(keep)
+
+        # Screen-balanced positive sampling weights (prevents giant screens from drowning small screens)
+        pos_scrs = scr_ids[:n_pos]
+        scr_pos_cnt = np.bincount(pos_scrs, minlength=len(uniq_scr))
+        pos_w = np.array([1.0 / math.sqrt(max(1, int(scr_pos_cnt[s]))) for s in pos_scrs], dtype=np.float64)
+        pos_w /= pos_w.sum()
+
+        # Index negative positions per screen for fast same-screen hard-negative pairing
+        neg_by_scr: dict[int, np.ndarray] = {}
+        neg_scrs = scr_ids[n_pos:]
+        for sid in range(len(uniq_scr)):
+            loc = np.flatnonzero(neg_scrs == sid)
+            if len(loc) > 0:
+                neg_by_scr[sid] = loc + n_pos
+
+        # Index paralog & non-paralog negatives for subtype stratification
+        kp_para = sub_k["is_paralog"].fill_null(False).to_numpy().astype(bool)
+        neg_para_idx = np.flatnonzero(kp_para[n_pos:]) + n_pos
+        neg_np_idx = np.flatnonzero(~kp_para[n_pos:]) + n_pos
+
         pools[sp] = {
             "sp_id": SP_TO_ID[sp],
             "ia": np.array([uni.key_to_i.get((sp, g), 0) for g in ga], dtype=np.int64),
@@ -1116,13 +1306,19 @@ def finetune_sl(
             "y": sub_k["label"].to_numpy().astype(np.float32),
             "epi": epi,
             "pf": pf,
-            "n_pos": len(pos_i),
-            "n_tot": len(keep),
+            "is_para": kp_para,
+            "scr_id": scr_ids,
+            "pos_w": pos_w,
+            "neg_by_scr": neg_by_scr,
+            "neg_para_idx": neg_para_idx,
+            "neg_np_idx": neg_np_idx,
+            "pos_para_rate": pos_para_rate,
+            "n_pos": n_pos,
+            "n_tot": n_tot,
         }
 
     sp_names = list(pools.keys())
     if not universal_only:
-        # Equal weight across the 3 headline species so yeast (15k pos) does not drown out human/spom (2k pos)
         hl_present = [s for s in sp_names if s in HEADLINE_SPECIES]
         minor = [s for s in sp_names if s not in HEADLINE_SPECIES]
         sp_w = np.zeros(len(sp_names), dtype=np.float64)
@@ -1135,6 +1331,8 @@ def finetune_sl(
             mw = (1.0 - hl_share) * (mw / mw.sum())
             for s, wv in zip(minor, mw):
                 sp_w[sp_names.index(s)] = wv
+        if sp_w.sum() <= 0:
+            sp_w[:] = 1.0 / len(sp_names)
     else:
         sp_w = np.array([math.sqrt(pools[s]["n_pos"]) for s in sp_names], dtype=np.float64)
         for i, s in enumerate(sp_names):
@@ -1142,25 +1340,112 @@ def finetune_sl(
                 sp_w[i] *= 2.0
         sp_w /= sp_w.sum()
 
-    # Freeze species_emb on cross-species zero-shot so unseen human species embedding stays aligned
-    if universal_only:
-        model.species_emb.weight.requires_grad_(False)
+    def _sample_batch(p: dict[str, Any]) -> np.ndarray:
+        n_p = batch_size // 4
+        n_n = batch_size - n_p
+        sel_p = rng.choice(p["n_pos"], size=n_p, replace=True, p=p["pos_w"])
+        # 1) Same-screen negatives (35% of negs)
+        n_same = int(0.35 * n_n)
+        same_scrs = p["scr_id"][rng.choice(sel_p, size=n_same, replace=True)]
+        sel_same = np.empty(n_same, dtype=np.int64)
+        nbs = p["neg_by_scr"]
+        for i_k, sid in enumerate(same_scrs):
+            arr = nbs.get(int(sid))
+            if arr is not None and len(arr) > 0:
+                sel_same[i_k] = arr[int(rng.integers(0, len(arr)))]
+            else:
+                sel_same[i_k] = int(rng.integers(p["n_pos"], p["n_tot"]))
+        # 2) Subtype-matched negatives proportional to species positive paralog rate (zero yeast paralog distortion!)
+        n_sub = int(0.30 * n_n)
+        n_pa_n = int(round(n_sub * min(0.50, p["pos_para_rate"]))) if len(p["neg_para_idx"]) > 0 else 0
+        n_np_n = n_sub - n_pa_n
+        parts = [sel_p, sel_same]
+        if n_pa_n > 0:
+            parts.append(rng.choice(p["neg_para_idx"], size=n_pa_n, replace=True))
+        if n_np_n > 0 and len(p["neg_np_idx"]) > 0:
+            parts.append(rng.choice(p["neg_np_idx"], size=n_np_n, replace=True))
+        else:
+            parts.append(rng.integers(p["n_pos"], p["n_tot"], size=n_np_n))
+        # 3) Uniform pool negatives (remaining 35%)
+        n_rem = n_n - n_same - n_sub
+        parts.append(rng.integers(p["n_pos"], p["n_tot"], size=n_rem))
+        return np.concatenate(parts)
 
     head_params = model.sl_head_parameters(universal_only=universal_only)
-    head_ids = {id(p) for p in head_params}
     all_sl_ids = {id(p) for p in model.sl_head_parameters(universal_only=False)}
+
+    # Fast frozen-backbone path for X-Species (`universal_only=True`): zero yeast drift on high-d backbones!
+    if universal_only:
+        for p in model.parameters():
+            p.requires_grad_(False)
+        for p in head_params:
+            p.requires_grad_(True)
+        inv_gpu = {sp: _precompute_pool_inv(model, X_u_gpu, X_s_gpu, pools[sp], device, universal_only=True) for sp in sp_names}
+        y_gpu = {sp: torch.from_numpy(pools[sp]["y"]).to(device) for sp in sp_names}
+        epi_gpu = {sp: torch.from_numpy(pools[sp]["epi"]).to(device) for sp in sp_names}
+        para_gpu = {sp: torch.from_numpy(pools[sp]["is_para"]).to(device) for sp in sp_names}
+        scr_gpu = {sp: torch.from_numpy(pools[sp]["scr_id"]).to(device) for sp in sp_names}
+
+        opt = _make_adamw([{"params": head_params, "lr": 1.2e-3, "weight_decay": 0.08}], device)
+        n_steps_xs = min(steps, 800)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=n_steps_xs, eta_min=1e-5)
+        best_obj = -1.0
+        best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        val_every = max(200, n_steps_xs // 4)
+
+        for step in range(1, n_steps_xs + 1):
+            model.train()
+            sp = sp_names[int(rng.choice(len(sp_names), p=sp_w))]
+            sel = _sample_batch(pools[sp])
+            sel_t = torch.from_numpy(sel).to(device)
+            inv_b = inv_gpu[sp][sel_t]
+            ty = y_gpu[sp][sel_t]
+            tepi = epi_gpu[sp][sel_t]
+            tpara = para_gpu[sp][sel_t]
+            tscr = scr_gpu[sp][sel_t]
+
+            opt.zero_grad(set_to_none=True)
+            logit, epi_pred = model.score_from_pair_repr(inv_b, None, universal_only=True)
+            lf, ef = logit.float(), epi_pred.float()
+            loss_bce = F.binary_cross_entropy_with_logits(lf, ty, pos_weight=torch.tensor(2.0, device=device))
+            loss_rank = _stratified_rank_loss(lf, ty, tpara, tscr)
+            loss_epi = F.smooth_l1_loss(ef, tepi)
+            loss = loss_bce + loss_rank + 0.35 * loss_epi
+            loss.backward()
+            nn.utils.clip_grad_norm_(head_params, 2.0, foreach=True)
+            opt.step()
+            sched.step()
+
+            if step % val_every == 0 or step == n_steps_xs:
+                vp = predict_sl_df(model, uni, X_u_gpu, X_s_gpu, val_df, val_pf, device, universal_only=True)
+                hl = _eval_subset(vp, val_df, val_split_name=val_split_name)
+                obj = 0.4 * hl["auroc"] + 0.35 * hl["mf_auroc"] + 0.25 * hl["nonpara_auroc"]
+                print(
+                    f"  [SL-FT-FROZEN {step:4d}/{n_steps_xs}] loss={loss.item():.4f} | "
+                    f"VAL AUROC={hl['auroc']:.4f} MF={hl['mf_auroc']:.4f} NonPara={hl['nonpara_auroc']:.4f} Lift1%={hl['lift_1pct']:.2f}x"
+                )
+                if obj > best_obj:
+                    best_obj = obj
+                    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+        for p in model.parameters():
+            p.requires_grad_(True)
+        model.load_state_dict(best_state)
+        print(f"  [SL-FT-FROZEN] done in {time.perf_counter()-t0:.1f}s (best val composite={best_obj:.4f})")
+        return best_state
+
+    # End-to-end L2-SP fine-tuning for CV3 and LOAO
     backbone_named = [(n, p) for n, p in model.named_parameters() if p.requires_grad and id(p) not in all_sl_ids]
     theta0 = {n: p.detach().clone() for n, p in backbone_named}
-    bb_lr = 1.5e-5 if universal_only else cfg.sl_backbone_lr
-    sp_wd = 0.25 if universal_only else cfg.sl_sp_wd
-    head_lr = 1.5e-3 if universal_only else 8e-4
+    bb_lr = bb_lr_override if bb_lr_override is not None else cfg.sl_backbone_lr
+    sp_wd = sp_wd_override if sp_wd_override is not None else cfg.sl_sp_wd
+    head_lr = 1.0e-3
 
     opt = _make_adamw([
         {"params": [p for _, p in backbone_named], "lr": bb_lr, "weight_decay": 0.0},
-        {"params": head_params, "lr": head_lr, "weight_decay": 0.03 if universal_only else 0.02},
+        {"params": head_params, "lr": head_lr, "weight_decay": 0.02},
     ], device)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=5e-6)
-    # Keep SL-FT eager: uniq gene counts vary every step, so dynamic torch.compile spends minutes recompiling
     eq_sl = model.equilibrate
 
     best_obj = -1.0
@@ -1172,50 +1457,46 @@ def finetune_sl(
         model.train()
         sp = sp_names[int(rng.choice(len(sp_names), p=sp_w))]
         p = pools[sp]
-        n_p = batch_size // 4
-        n_n = batch_size - n_p
-        sel_p = rng.integers(0, p["n_pos"], size=n_p)
-        sel_n = rng.integers(p["n_pos"], p["n_tot"], size=n_n)
-        sel = np.concatenate([sel_p, sel_n])
+        sel = _sample_batch(p)
 
         ia_np, ib_np = p["ia"][sel], p["ib"][sel]
         sw = rng.random(len(sel)) < 0.5
         a_in = np.where(sw, ib_np, ia_np)
         b_in = np.where(sw, ia_np, ib_np)
 
-        ta = torch.from_numpy(a_in).to(device)
-        tb = torch.from_numpy(b_in).to(device)
+        uniq_np, inv_np = np.unique(np.concatenate([a_in, b_in]), return_inverse=True)
+        uniq = torch.from_numpy(uniq_np).to(device)
+        inv = torch.from_numpy(inv_np).to(device)
+        inv_a, inv_b = inv[:len(a_in)], inv[len(a_in):]
         ty = torch.from_numpy(p["y"][sel]).to(device)
         tepi = torch.from_numpy(p["epi"][sel]).to(device)
         tpf = torch.from_numpy(p["pf"][sel]).to(device)
+        tpara = torch.from_numpy(p["is_para"][sel]).to(device)
+        tscr = torch.from_numpy(p["scr_id"][sel]).to(device)
         sp_t = torch.full((len(sel),), p["sp_id"], device=device, dtype=torch.long)
 
         opt.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-            uniq, inv = torch.unique(torch.cat([ta, tb]), return_inverse=True)
-            inv_a, inv_b = inv[:len(ta)], inv[len(ta):]
-            u_u, q_u = model.encode_genes(X_u_gpu[uniq], X_s_gpu[uniq], universal_only=universal_only)
+            u_u, q_u = model.encode_genes(X_u_gpu[uniq], X_s_gpu[uniq], universal_only=False)
             z0_u = model.basal_state(torch.full((len(uniq),), p["sp_id"], device=device, dtype=torch.long))
             z_u = eq_sl(z0_u, u_u + mode_ko)
             z0_b = model.basal_state(sp_t)
 
             logit, epi_pred, de_epi = model.score_sl_pairs(
                 u_u[inv_a], u_u[inv_b], q_u[inv_a], q_u[inv_b], sp_t, tpf,
-                z0=z0_b, z_a=z_u[inv_a], z_b=z_u[inv_b], eq_fn=eq_sl, universal_only=universal_only,
+                z0=z0_b, z_a=z_u[inv_a], z_b=z_u[inv_b], eq_fn=eq_sl, universal_only=False,
             )
             lf = logit.float()
             ef = epi_pred.float()
             loss_bce = F.binary_cross_entropy_with_logits(lf, ty, pos_weight=torch.tensor(2.0, device=device))
-            pos_s, neg_s = lf[ty > 0.5], lf[ty < 0.5]
-            loss_rank = F.softplus(-(pos_s.unsqueeze(1) - neg_s.unsqueeze(0))).mean() if len(pos_s) and len(neg_s) else torch.tensor(0.0, device=device)
+            loss_rank = _stratified_rank_loss(lf, ty, tpara, tscr)
             loss_epi = F.smooth_l1_loss(ef, tepi) + 0.1 * F.smooth_l1_loss(-de_epi.float(), tepi)
-            loss = loss_bce + 0.8 * loss_rank + 0.35 * loss_epi
+            loss = loss_bce + loss_rank + 0.35 * loss_epi
 
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), 2.0, foreach=True)
         opt.step()
 
-        # Decoupled L2-SP regularization anchoring backbone weights to pretrained world model theta0
         lr_bb_now = opt.param_groups[0]["lr"]
         with torch.no_grad():
             for n, param in backbone_named:
@@ -1224,8 +1505,8 @@ def finetune_sl(
         sched.step()
 
         if step % val_every == 0 or step == steps:
-            vp = predict_sl_df(model, uni, X_u_gpu, X_s_gpu, val_df, val_pf, device, universal_only=universal_only, eq_fn=eq_sl)
-            hl = _eval_subset(vp, val_df)
+            vp = predict_sl_df(model, uni, X_u_gpu, X_s_gpu, val_df, val_pf, device, universal_only=False, eq_fn=eq_sl)
+            hl = _eval_subset(vp, val_df, val_split_name=val_split_name)
             obj = 0.4 * hl["auroc"] + 0.35 * hl["mf_auroc"] + 0.25 * hl["nonpara_auroc"]
             print(
                 f"  [SL-FT {step:4d}/{steps}] loss={loss.item():.4f} | "
@@ -1235,8 +1516,6 @@ def finetune_sl(
                 best_obj = obj
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
-    if universal_only:
-        model.species_emb.weight.requires_grad_(True)
     model.load_state_dict(best_state)
     print(f"  [SL-FT] done in {time.perf_counter()-t0:.1f}s (best val composite={best_obj:.4f})")
     return best_state
@@ -1255,6 +1534,9 @@ def grpo_rl_posttrain(
     group_size: int = 8,
     universal_only: bool = False,
     seed: int = 0,
+    val_split_name: str = "val",
+    allowed_species: set[str] | None = None,
+    allowed_contexts: set[str] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Verifiable-reward GRPO post-training on LatentEpistasisEnv targeting AUROC, NDCG@10, and Spearman."""
     if steps <= 0:
@@ -1263,9 +1545,16 @@ def grpo_rl_posttrain(
     env = LatentEpistasisEnv(split="train", pool_size=64, min_pos=2, seed=seed)
     if universal_only:
         env._pools = [ep for ep in env._pools if ep.species != "human"]
-    # Weight episode pool equally across headline species when training CV3
+    if allowed_species is not None:
+        env._pools = [ep for ep in env._pools if ep.species in allowed_species]
+    if allowed_contexts is not None:
+        env._pools = [ep for ep in env._pools if ep.context in allowed_contexts]
+    if not env._pools:
+        print("  [GRPO] skipped (no eligible episodes for split constraints)")
+        return {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
     pool_w = np.ones(len(env._pools), dtype=np.float64)
-    if not universal_only:
+    if not universal_only and allowed_species is None:
         sp_counts: dict[str, int] = {}
         for ep in env._pools:
             sp_counts[ep.species] = sp_counts.get(ep.species, 0) + 1
@@ -1277,7 +1566,6 @@ def grpo_rl_posttrain(
         pool_w /= pool_w.sum()
     rng = np.random.default_rng(seed + 777)
 
-    # Snapshot SFT reference policy weights for KL anchor and best-val checkpoint selection
     head_params = model.sl_head_parameters(universal_only=universal_only)
     ref_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     ref_model = PrincipiaModel(
@@ -1290,7 +1578,7 @@ def grpo_rl_posttrain(
 
     opt = _make_adamw(head_params, device, lr=2e-4, weight_decay=0.01)
     vp0 = predict_sl_df(model, uni, X_u_gpu, X_s_gpu, val_df, val_pf, device, universal_only=universal_only)
-    hl0 = _eval_subset(vp0, val_df)
+    hl0 = _eval_subset(vp0, val_df, val_split_name=val_split_name)
     best_obj = 0.4 * hl0["auroc"] + 0.35 * hl0["mf_auroc"] + 0.25 * hl0["nonpara_auroc"]
     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     print(
@@ -1303,7 +1591,6 @@ def grpo_rl_posttrain(
     rew_hist: list[float] = []
 
     for step in range(1, steps + 1):
-        # Sample balanced training episodes directly from LatentEpistasisEnv
         sel_idx = rng.choice(len(env._pools), size=batch_episodes, p=pool_w)
         episodes = []
         for idx in sel_idx:
@@ -1321,7 +1608,6 @@ def grpo_rl_posttrain(
             ))
         env._active = episodes
 
-        # Precompute symmetric world-model pair representations once per episode batch
         inv_parts, lat_parts, ep_lens = [], [], []
         model.eval()
         with torch.no_grad():
@@ -1332,7 +1618,9 @@ def grpo_rl_posttrain(
                 ep_lens.append(k)
                 ga = [ep.query_gene] * k
                 gb = [str(c) for c in ep.candidates]
-                pf = torch.from_numpy(uni.extract_pair_features(sp, ga, gb, universal_only=universal_only)).to(device)
+                pf = torch.from_numpy(
+                    uni.extract_pair_features(sp, ga, gb, universal_only=universal_only, contexts=[ep.context] * k)
+                ).to(device)
                 ia = np.array([uni.key_to_i.get((sp, g), 0) for g in ga], dtype=np.int64)
                 ib = np.array([uni.key_to_i.get((sp, g), 0) for g in gb], dtype=np.int64)
                 uniq_np = np.unique(np.concatenate([ia, ib]))
@@ -1357,29 +1645,26 @@ def grpo_rl_posttrain(
 
             inv_all = torch.cat(inv_parts, dim=0)
             lat_all = torch.cat(lat_parts, dim=0) if lat_parts else None
-            # Reference policy & old rollout policy means
             ref_l, ref_e = ref_model.score_from_pair_repr(inv_all, lat_all, universal_only=universal_only)
             mu_ref = (ref_l.float() + 0.30 * ref_e.float()).detach()
             old_l, old_e = model.score_from_pair_repr(inv_all, lat_all, universal_only=universal_only)
             mu_old = (old_l.float() + 0.30 * old_e.float()).detach()
 
         sigma = 0.30 - 0.15 * (step / steps)
-        # Draw G stochastic ranking rollouts per episode and score with exact verifiable rewards
         eps = torch.randn(group_size, len(mu_old), device=device)
-        actions = mu_old.unsqueeze(0) + sigma * eps  # (G, N_tot)
+        actions = mu_old.unsqueeze(0) + sigma * eps
         rewards = np.zeros((batch_episodes, group_size), dtype=np.float32)
         offsets = np.cumsum([0] + ep_lens)
         for g in range(group_size):
             act_np = actions[g].cpu().numpy()
             slices = [act_np[offsets[i]:offsets[i + 1]] for i in range(batch_episodes)]
-            r_g, info = env.score_batch(slices)
+            r_g, _ = env.score_batch(slices)
             rewards[:, g] = r_g
         rew_hist.append(float(rewards.mean()))
 
-        r_t = torch.from_numpy(rewards).to(device)  # (B_ep, G)
+        r_t = torch.from_numpy(rewards).to(device)
         adv = (r_t - r_t.mean(dim=1, keepdim=True)) / (r_t.std(dim=1, keepdim=True) + 1e-4)
 
-        # Clipped GRPO policy updates anchored to SFT reference policy
         model.train()
         for _ in range(4):
             opt.zero_grad(set_to_none=True)
@@ -1393,8 +1678,7 @@ def grpo_rl_posttrain(
                 m_c = mu_cur[s0:s1]
                 m_o = mu_old[s0:s1]
                 m_r = mu_ref[s0:s1]
-                a_i = actions[:, s0:s1]  # (G, k)
-                # Normalize per-episode log-prob by pool size k so ratio scale stays well-behaved
+                a_i = actions[:, s0:s1]
                 inv_k = 1.0 / max(1, s1 - s0)
                 lp_cur = -((a_i - m_c.unsqueeze(0)).pow(2).sum(dim=1) * inv_2var) * inv_k
                 lp_old = -((a_i - m_o.unsqueeze(0)).pow(2).sum(dim=1) * inv_2var) * inv_k
@@ -1411,7 +1695,7 @@ def grpo_rl_posttrain(
 
         if step % val_every == 0 or step == steps:
             vp = predict_sl_df(model, uni, X_u_gpu, X_s_gpu, val_df, val_pf, device, universal_only=universal_only)
-            hl = _eval_subset(vp, val_df)
+            hl = _eval_subset(vp, val_df, val_split_name=val_split_name)
             obj = 0.4 * hl["auroc"] + 0.35 * hl["mf_auroc"] + 0.25 * hl["nonpara_auroc"]
             print(
                 f"  [GRPO {step:4d}/{steps}] rew={np.mean(rew_hist[-20:]):.4f} | "
@@ -1463,9 +1747,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Principia: Scalable Perturbation World Model for SLB 1")
     ap.add_argument("--size", choices=list(CONFIGS.keys()), default="m")
     ap.add_argument("--pretrain-minutes", type=float, default=45.0)
-    ap.add_argument("--sl-steps", type=int, default=800)
+    ap.add_argument("--sl-steps", type=int, default=900)
     ap.add_argument("--rl-steps", type=int, default=120)
     ap.add_argument("--seeds", type=int, default=2)
+    ap.add_argument("--tracks", type=str, default="cv3,xspecies,loao")
     ap.add_argument("--build-cache-only", action="store_true")
     ap.add_argument("--skip-pretrain", action="store_true")
     ap.add_argument("--no-compile", action="store_true")
@@ -1475,6 +1760,7 @@ def main() -> None:
         build_principia_cache(force=False)
         return
 
+    tracks = {t.strip().lower() for t in args.tracks.split(",") if t.strip()}
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     cfg = CONFIGS[args.size]
     uni = PrincipiaUniverse()
@@ -1493,7 +1779,7 @@ def main() -> None:
     ).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     dev_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu"
-    print(f"=== Principia-{cfg.size.upper()} ({n_params:,d} params) on {dev_name} (compile={use_compile}) ===")
+    print(f"=== Principia-{cfg.size.upper()} ({n_params:,d} params) on {dev_name} (compile={use_compile}, tracks={sorted(tracks)}) ===")
 
     tr_df = load_split("train")
     va_df = load_split("val")
@@ -1503,7 +1789,6 @@ def main() -> None:
     val_pf = _precompute_split_pair_feats(uni, va_df, universal_only=False)
     test_pf = _precompute_split_pair_feats(uni, te_df, universal_only=False)
 
-    # Fixed unseen-gene validation benchmark (consistent across all sizes and scaling runs)
     val_pert_batches = uni.build_fixed_val_pert_batches(n_batches=24, batch_size=128, n_readouts=256)
     val_viab_batches = uni.build_fixed_val_viab_batches(n_batches=12, batch_size=256)
 
@@ -1541,121 +1826,218 @@ def main() -> None:
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    sl_bs = 384 if cfg.d_model <= 320 else 192
-
-    # Track 1: SLB 1 Strict CV3
-    cv3_preds = []
-    for seed in range(args.seeds):
-        print(f"\n--- Principia-{cfg.size.upper()} CV3 Seed {seed} ---")
-        torch.manual_seed(seed)
-        m = PrincipiaModel(cfg, uni.d_univ, uni.d_spec, uni.n_contexts, len(uni.pert_corpora), len(uni.viab_corpora)).to(device)
-        m.load_state_dict(pretrained_state)
-        finetune_sl(
-            m, uni, X_u_gpu, X_s_gpu, tr_df, va_df, val_pf, device,
-            steps=args.sl_steps, batch_size=sl_bs, universal_only=False, compile_model=use_compile, seed=seed,
-        )
-        grpo_rl_posttrain(
-            m, uni, X_u_gpu, X_s_gpu, va_df, val_pf, device,
-            steps=args.rl_steps, universal_only=False, seed=seed,
-        )
-        if seed == 0:
-            asym = verify_symmetry(m, uni, X_u_gpu, X_s_gpu, te_df, device, universal_only=False)
-            print(f"  [CV3 Symmetry] max |s(A,B)-s(B,A)| = {asym:.2e}")
-            assert asym < 1e-3, f"Symmetry violation: {asym}"
-            torch.save(m.state_dict(), RESULTS_DIR / f"principia_{cfg.size}_cv3.pt")
-        cv3_preds.append(predict_sl_df(m, uni, X_u_gpu, X_s_gpu, te_df, test_pf, device, universal_only=False))
-        del m
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-
-    cv3_pred = np.mean(cv3_preds, axis=0)
-    assert np.isfinite(cv3_pred).all() and cv3_pred.std() > 1e-6
-    cv3_res = evaluate(cv3_pred, split="test", boot=100)
-    save_result(
-        f"principia_{cfg.size}",
-        cv3_res,
-        family="Principia World Model",
-        year="2026",
-        paper=f"Principia-{cfg.size.upper()} ({n_params/1e6:.1f}M params, ours)",
-        notes=(
-            f"{n_params:,d} params | M={cfg.n_slots}, d={cfg.d_model}, L={cfg.n_layers}, K={cfg.n_steps} | "
-            f"Pretrained on {final_obs/1e9:.1f}B full-panel readouts ({uni.meta['tot_train_trajectories']:,d} trajectories) | "
-            f"Held-out unseen-gene pert NLL={final_vm['val_pert_nll']:.4f} nats (cos={final_vm['val_pert_cos']:.4f}, viab NLL={final_vm['val_viab_nll']:.4f}) | "
-            f"Zero-SL test AUROC={zs_res['headline']['auroc']:.4f} (Human={zs_res['species']['human']['auroc']:.4f})"
-        ),
-        track="cv3",
-    )
-    hl = cv3_res["headline"]
-    print(
-        f"\n=== Principia-{cfg.size.upper()} CV3 TEST ===\n"
-        f"HEADLINE  AUROC={hl['auroc']:.4f}  MF={hl['mf_auroc']:.4f}  NonPara={hl['nonpara_auroc']:.4f}  "
-        f"Lift@1%={hl['lift_1pct']:.2f}x  Spearman={hl['spearman']:.4f}"
-    )
-    for sp, d in cv3_res["species"].items():
-        print(f"  {sp:8s}  AUROC={d['auroc']:.4f}  MF={d['mf_auroc']:.4f}  NonPara={d['nonpara_auroc']:.4f}  Lift@1%={d['lift_1pct']:.2f}x")
-
-    # Track 2: Cross-Species Zero-Shot Human
-    print(f"\n=== Principia-{cfg.size.upper()} Cross-Species Zero-Shot Human ===")
-    x_tr_clean = tr_df.filter(pl.col("species") != "human")
-    x_va_clean = va_df.filter(pl.col("species") != "human")
-    x_va_pf = _precompute_split_pair_feats(uni, x_va_clean, universal_only=True)
-    x_te_pf = _precompute_split_pair_feats(uni, xte_df, universal_only=True)
-
-    xs_preds = []
-    for seed in range(args.seeds):
-        torch.manual_seed(100 + seed)
-        mx = PrincipiaModel(cfg, uni.d_univ, uni.d_spec, uni.n_contexts, len(uni.pert_corpora), len(uni.viab_corpora)).to(device)
-        mx.load_state_dict(pretrained_state)
-        finetune_sl(
-            mx, uni, X_u_gpu, X_s_gpu, x_tr_clean, x_va_clean, x_va_pf, device,
-            steps=max(600, args.sl_steps - 100), batch_size=sl_bs, universal_only=True, compile_model=use_compile, seed=100 + seed,
-        )
-        grpo_rl_posttrain(
-            mx, uni, X_u_gpu, X_s_gpu, x_va_clean, x_va_pf, device,
-            steps=args.rl_steps, universal_only=True, seed=100 + seed,
-        )
-        if seed == 0:
-            asym = verify_symmetry(mx, uni, X_u_gpu, X_s_gpu, xte_df, device, universal_only=True)
-            print(f"  [XSpecies Symmetry] max |s(A,B)-s(B,A)| = {asym:.2e}")
-            assert asym < 1e-3, f"Symmetry violation: {asym}"
-        xs_preds.append(predict_sl_df(mx, uni, X_u_gpu, X_s_gpu, xte_df, x_te_pf, device, universal_only=True))
-        del mx
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-
-    xs_pred = np.mean(xs_preds, axis=0)
-    assert np.isfinite(xs_pred).all() and xs_pred.std() > 1e-6
-    xs_res = evaluate(xs_pred, split="xspecies_test", boot=100)
-    save_result(
-        f"principia_{cfg.size}",
-        xs_res,
-        family="Principia World Model",
-        year="2026",
-        paper=f"Principia-{cfg.size.upper()} ({n_params/1e6:.1f}M params, ours)",
-        notes=(
-            f"Zero human SL pairs | {n_params:,d} params pretrained on {final_obs/1e9:.1f}B full-panel readouts | "
-            f"Held-out unseen-gene pert NLL={final_vm['val_pert_nll']:.4f} nats"
-        ),
-        track="xspecies",
-    )
-    xhl = xs_res["headline"]
-    print(
-        f"\n=== Principia-{cfg.size.upper()} X-SPECIES ZERO-SHOT HUMAN TEST ===\n"
-        f"HUMAN ZERO-SHOT  AUROC={xhl['auroc']:.4f}  MF={xhl['mf_auroc']:.4f}  NonPara={xhl['nonpara_auroc']:.4f}  "
-        f"Lift@1%={xhl['lift_1pct']:.2f}x  Spearman={xhl['spearman']:.4f}"
-    )
-
-    summary = {
+    sl_bs = 384 if cfg.d_model <= 320 else 128
+    summary_path = RESULTS_DIR / f"principia_{cfg.size}_scaling_summary.json"
+    summary: dict[str, Any] = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    summary.update({
         "size": cfg.size,
         "params": int(n_params),
         "device": dev_name,
         "final_world_model": final_vm,
         "zero_sl_test": {"headline": zs_res["headline"], "human": zs_res["species"]["human"]},
-        "cv3_test": cv3_res["headline"],
-        "xspecies_test": xs_res["headline"],
         "trajectory": scaling_records,
-    }
-    (RESULTS_DIR / f"principia_{cfg.size}_scaling_summary.json").write_text(json.dumps(summary, indent=2))
+    })
+
+    # Track 1: SLB 1 Strict CV3 + Clinical Multi-Ancestry MSK-IMPACT 50K Paralog Validation
+    if "cv3" in tracks:
+        cv3_preds = []
+        msk_df = build_msk_paralog_clinical_pairs()
+        msk_pair_df: pl.DataFrame | None = None
+        msk_pf: dict[str, np.ndarray] | None = None
+        if msk_df is not None and msk_df.height > 0:
+            uniq_p = msk_df.select(["gene_a", "gene_b"]).unique().sort(["gene_a", "gene_b"])
+            msk_pair_df = uniq_p.with_columns([pl.lit("human").alias("species"), pl.lit("pan_cancer").alias("context")])
+            msk_pf = _precompute_split_pair_feats(uni, msk_pair_df, universal_only=False)
+        msk_preds_list = []
+
+        for seed in range(args.seeds):
+            print(f"\n--- Principia-{cfg.size.upper()} CV3 Seed {seed} ---")
+            torch.manual_seed(seed)
+            m = PrincipiaModel(cfg, uni.d_univ, uni.d_spec, uni.n_contexts, len(uni.pert_corpora), len(uni.viab_corpora)).to(device)
+            m.load_state_dict(pretrained_state)
+            finetune_sl(
+                m, uni, X_u_gpu, X_s_gpu, tr_df, va_df, val_pf, device,
+                steps=args.sl_steps, batch_size=sl_bs, universal_only=False, compile_model=use_compile, seed=seed,
+            )
+            grpo_rl_posttrain(
+                m, uni, X_u_gpu, X_s_gpu, va_df, val_pf, device,
+                steps=args.rl_steps, universal_only=False, seed=seed,
+            )
+            if seed == 0:
+                asym = verify_symmetry(m, uni, X_u_gpu, X_s_gpu, te_df, device, universal_only=False)
+                print(f"  [CV3 Symmetry] max |s(A,B)-s(B,A)| = {asym:.2e}")
+                assert asym < 1e-3, f"Symmetry violation: {asym}"
+                torch.save(m.state_dict(), RESULTS_DIR / f"principia_{cfg.size}_cv3.pt")
+            cv3_preds.append(predict_sl_df(m, uni, X_u_gpu, X_s_gpu, te_df, test_pf, device, universal_only=False))
+            if msk_pair_df is not None and msk_pf is not None:
+                msk_preds_list.append(predict_sl_df(m, uni, X_u_gpu, X_s_gpu, msk_pair_df, msk_pf, device, universal_only=False))
+            del m
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+        cv3_pred = np.mean(cv3_preds, axis=0)
+        assert np.isfinite(cv3_pred).all() and cv3_pred.std() > 1e-6
+        cv3_res = evaluate(cv3_pred, split="test", boot=100)
+        save_result(
+            f"principia_{cfg.size}",
+            cv3_res,
+            family="Principia World Model",
+            year="2026",
+            paper=f"Principia-{cfg.size.upper()} ({n_params/1e6:.1f}M params, ours)",
+            notes=(
+                f"{n_params:,d} params | M={cfg.n_slots}, d={cfg.d_model}, L={cfg.n_layers}, K={cfg.n_steps} | "
+                f"Pretrained on {final_obs/1e9:.1f}B full-panel readouts ({uni.meta['tot_train_trajectories']:,d} trajectories) | "
+                f"Cell-line x0(c) + PaxDB + stratified within-screen/subtype ranking + GRPO RL | "
+                f"Held-out pert NLL={final_vm['val_pert_nll']:.4f} nats"
+            ),
+            track="cv3",
+        )
+        hl = cv3_res["headline"]
+        print(
+            f"\n=== Principia-{cfg.size.upper()} CV3 TEST ===\n"
+            f"HEADLINE  AUROC={hl['auroc']:.4f}  MF={hl['mf_auroc']:.4f}  NonPara={hl['nonpara_auroc']:.4f}  "
+            f"AUPRC={hl['auprc']:.4f}  Lift@1%={hl['lift_1pct']:.2f}x  Spearman={hl['spearman']:.4f}"
+        )
+        for sp, d in cv3_res["species"].items():
+            print(f"  {sp:8s}  AUROC={d['auroc']:.4f}  MF={d['mf_auroc']:.4f}  NonPara={d['nonpara_auroc']:.4f}  Lift@1%={d['lift_1pct']:.2f}x")
+        summary["cv3_test"] = cv3_res["headline"]
+
+        if msk_pair_df is not None and msk_preds_list:
+            msk_mean = np.mean(msk_preds_list, axis=0)
+            p_scores = {
+                (a, b): float(s)
+                for a, b, s in zip(msk_pair_df["gene_a"].to_list(), msk_pair_df["gene_b"].to_list(), msk_mean)
+            }
+            msk_res = evaluate_msk_clinical_paralog(p_scores, msk_df=msk_df)
+            summary["msk_clinical_paralog"] = msk_res
+            print(f"\n=== Principia-{cfg.size.upper()} MSK-IMPACT 50K Clinical Paralog Depletion by Ancestry ===")
+            for anc, d in sorted(msk_res.items()):
+                print(
+                    f"  {anc:12s} (n={d['n_pairs']:3d}, dep={d['n_depleted']:2d}): "
+                    f"AUROC={d['depletion_auroc']:.4f}  Spearman={d['depletion_spearman']:+.4f}"
+                )
+
+    # Track 2: Cross-Species Zero-Shot Human (Frozen Pretrained World-Model Backbone)
+    if "xspecies" in tracks:
+        print(f"\n=== Principia-{cfg.size.upper()} Cross-Species Zero-Shot Human (Frozen Backbone) ===")
+        x_tr_clean = tr_df.filter(pl.col("species") != "human")
+        x_va_clean = va_df.filter(pl.col("species") != "human")
+        x_va_pf = _precompute_split_pair_feats(uni, x_va_clean, universal_only=True)
+        x_te_pf = _precompute_split_pair_feats(uni, xte_df, universal_only=True)
+
+        xs_preds = []
+        for seed in range(args.seeds):
+            torch.manual_seed(100 + seed)
+            mx = PrincipiaModel(cfg, uni.d_univ, uni.d_spec, uni.n_contexts, len(uni.pert_corpora), len(uni.viab_corpora)).to(device)
+            mx.load_state_dict(pretrained_state)
+            finetune_sl(
+                mx, uni, X_u_gpu, X_s_gpu, x_tr_clean, x_va_clean, x_va_pf, device,
+                steps=1200, batch_size=sl_bs, universal_only=True, compile_model=use_compile, seed=100 + seed,
+            )
+            grpo_rl_posttrain(
+                mx, uni, X_u_gpu, X_s_gpu, x_va_clean, x_va_pf, device,
+                steps=args.rl_steps, universal_only=True, seed=100 + seed,
+            )
+            if seed == 0:
+                asym = verify_symmetry(mx, uni, X_u_gpu, X_s_gpu, xte_df, device, universal_only=True)
+                print(f"  [XSpecies Symmetry] max |s(A,B)-s(B,A)| = {asym:.2e}")
+                assert asym < 1e-3, f"Symmetry violation: {asym}"
+            xs_preds.append(predict_sl_df(mx, uni, X_u_gpu, X_s_gpu, xte_df, x_te_pf, device, universal_only=True))
+            del mx
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+        xs_pred = np.mean(xs_preds, axis=0)
+        assert np.isfinite(xs_pred).all() and xs_pred.std() > 1e-6
+        xs_res = evaluate(xs_pred, split="xspecies_test", boot=100)
+        save_result(
+            f"principia_{cfg.size}",
+            xs_res,
+            family="Principia World Model",
+            year="2026",
+            paper=f"Principia-{cfg.size.upper()} ({n_params/1e6:.1f}M params, ours)",
+            notes=(
+                f"Zero human SL pairs | Frozen {n_params:,d}-param world model ({final_obs/1e9:.1f}B readouts) | "
+                f"Coordinate-free invariant head + PaxDB + stratified ranking + GRPO RL"
+            ),
+            track="xspecies",
+        )
+        xhl = xs_res["headline"]
+        print(
+            f"\n=== Principia-{cfg.size.upper()} X-SPECIES ZERO-SHOT HUMAN TEST ===\n"
+            f"HUMAN ZERO-SHOT  AUROC={xhl['auroc']:.4f}  MF={xhl['mf_auroc']:.4f}  NonPara={xhl['nonpara_auroc']:.4f}  "
+            f"AUPRC={xhl['auprc']:.4f}  Lift@1%={xhl['lift_1pct']:.2f}x  Spearman={xhl['spearman']:.4f}"
+        )
+        summary["xspecies_test"] = xs_res["headline"]
+
+    # Track 3: Leave-One-Ancestry-Out (Strict CV3 x Ancestry-Disjoint Human Transfer)
+    if "loao" in tracks:
+        build_loao_splits(force=False)
+        loao_summary: dict[str, Any] = {}
+        for loao_track, tr_sp, va_sp, te_sp, n_st, bb_lr_lo, sp_wd_lo, base_seed in (
+            ("loao_eur_to_noneur", "loao_eur_train", "loao_eur_val", "loao_noneur_test", 700, 8e-5, 0.03, 200),
+            ("loao_eas_to_other", "loao_eas_train", "loao_eas_val", "loao_other_test", 400, 4e-5, 0.08, 300),
+        ):
+            print(f"\n=== Principia-{cfg.size.upper()} LOAO: {loao_track} ===")
+            l_tr = load_split(tr_sp)
+            l_va = load_split(va_sp)
+            l_te = load_split(te_sp)
+            l_va_pf = _precompute_split_pair_feats(uni, l_va, universal_only=False)
+            l_te_pf = _precompute_split_pair_feats(uni, l_te, universal_only=False)
+            allowed_ctxs = set(l_tr["context"].unique().to_list())
+
+            l_preds = []
+            asym_l = 0.0
+            for seed in range(args.seeds):
+                torch.manual_seed(base_seed + seed)
+                ml = PrincipiaModel(cfg, uni.d_univ, uni.d_spec, uni.n_contexts, len(uni.pert_corpora), len(uni.viab_corpora)).to(device)
+                ml.load_state_dict(pretrained_state)
+                finetune_sl(
+                    ml, uni, X_u_gpu, X_s_gpu, l_tr, l_va, l_va_pf, device,
+                    steps=n_st, batch_size=sl_bs, universal_only=False, compile_model=use_compile,
+                    seed=base_seed + seed, val_split_name=va_sp,
+                    bb_lr_override=bb_lr_lo, sp_wd_override=sp_wd_lo,
+                )
+                grpo_rl_posttrain(
+                    ml, uni, X_u_gpu, X_s_gpu, l_va, l_va_pf, device,
+                    steps=max(60, args.rl_steps // 2), universal_only=False, seed=base_seed + seed,
+                    val_split_name=va_sp, allowed_species={"human"}, allowed_contexts=allowed_ctxs,
+                )
+                if seed == 0:
+                    asym_l = verify_symmetry(ml, uni, X_u_gpu, X_s_gpu, l_te, device, universal_only=False)
+                    print(f"  [{loao_track} Symmetry] max |s(A,B)-s(B,A)| = {asym_l:.2e}")
+                    assert asym_l < 1e-3, f"Symmetry violation: {asym_l}"
+                l_preds.append(predict_sl_df(ml, uni, X_u_gpu, X_s_gpu, l_te, l_te_pf, device, universal_only=False))
+                del ml
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+
+            l_pred = np.mean(l_preds, axis=0)
+            assert np.isfinite(l_pred).all() and l_pred.std() > 1e-6
+            l_res = evaluate_loao(l_pred, split=te_sp)
+            l_res["symmetry_max_diff"] = float(asym_l)
+            out_obj = {
+                "name": f"principia_{cfg.size}",
+                "track": loao_track,
+                "family": "Principia World Model",
+                "notes": f"Trained strictly on {tr_sp}, validated on {va_sp}, zero-shot tested on unseen-gene {te_sp}.",
+                **l_res,
+            }
+            (RESULTS_DIR / f"principia_{cfg.size}_{loao_track}.json").write_text(json.dumps(out_obj, indent=2))
+            lhl = l_res["headline"]
+            ancs_str = " | ".join(
+                f"{a}={d['auroc']:.4f}(MF={d['mf_auroc']:.4f},L1={d['lift_1pct']:.2f}x)"
+                for a, d in sorted(l_res["ancestries"].items())
+            )
+            print(
+                f"=== Principia-{cfg.size.upper()} {loao_track.upper()} ===\n"
+                f"  MACRO  AUROC={lhl['auroc']:.4f}  MF={lhl['mf_auroc']:.4f}  NonPara={lhl['nonpara_auroc']:.4f}  "
+                f"Lift@1%={lhl['lift_1pct']:.2f}x | {ancs_str}"
+            )
+            loao_summary[loao_track] = {"headline": lhl, "ancestries": l_res["ancestries"]}
+        summary["loao_test"] = loao_summary
+
+    summary_path.write_text(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":

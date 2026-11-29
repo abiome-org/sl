@@ -1,48 +1,48 @@
 {
   "size": "m",
-  "params": 42104833,
-  "device": "AMD Radeon Graphics",
+  "params": 42108961,
+  "device": "NVIDIA GeForce RTX 3090",
   "final_world_model": {
-    "val_pert_nll": 1.0974647402419235,
-    "val_pert_mse": 0.9072153685272246,
-    "val_pert_r2": 0.020318945148375067,
-    "val_pert_cos": 0.0839947268201892,
-    "val_viab_nll": 0.7778904747416955
+    "val_pert_nll": 1.097387054045988,
+    "val_pert_mse": 0.9072103171231551,
+    "val_pert_r2": 0.020324385570148262,
+    "val_pert_cos": 0.08400380048745622,
+    "val_viab_nll": 0.7780989144594614
   },
   "zero_sl_test": {
     "headline": {
-      "auroc": 0.5696154121821317,
-      "mf_auroc": 0.5625539408739373,
-      "nonpara_auroc": 0.517190428176639,
-      "auprc": 0.09092081225668562,
+      "auroc": 0.5696159122884931,
+      "mf_auroc": 0.5625241843963905,
+      "nonpara_auroc": 0.5171968293670857,
+      "auprc": 0.09092120749272799,
       "lift_1pct": 2.5654122839711775,
-      "spearman": 0.037712934161119954,
+      "spearman": 0.03772787051652074,
       "auroc_ci95": [
-        0.5434719218912073,
-        0.5807246155299812
+        0.543483183728277,
+        0.5807334022083498
       ]
     },
     "human": {
-      "auroc": 0.6543819769290585,
-      "mf_auroc": 0.6211803248482755,
-      "nonpara_auroc": 0.5045969241107213,
-      "auprc": 0.22389445818530748,
+      "auroc": 0.6543822253427743,
+      "mf_auroc": 0.6211239735003454,
+      "nonpara_auroc": 0.5046148775663774,
+      "auprc": 0.22389510912046218,
       "lift_1pct": 2.6685942447799986,
-      "spearman": 0.10925240932227673,
+      "spearman": 0.1093020364741418,
       "n_screens": 68,
       "pos": 1589
     }
   },
   "cv3_test": {
-    "auroc": 0.6809208892558392,
-    "mf_auroc": 0.6433795040728217,
-    "nonpara_auroc": 0.648629735283377,
-    "auprc": 0.12545767115085785,
-    "lift_1pct": 7.076789063942179,
-    "spearman": 0.051653358524778224,
+    "auroc": 0.6914169976583046,
+    "mf_auroc": 0.6484318043280286,
+    "nonpara_auroc": 0.6613717440931918,
+    "auprc": 0.12826093684103282,
+    "lift_1pct": 7.8447178108446485,
+    "spearman": 0.050645267077192656,
     "auroc_ci95": [
-      0.6548461724428757,
-      0.6964457982599256
+      0.6711013405474328,
+      0.7111654829079261
     ]
   },
   "xspecies_test": {
@@ -418,5 +418,103 @@
       "val_zero_sl_auroc": null,
       "val_zero_sl_mf": null
     }
-  ]
+  ],
+  "msk_clinical_paralog": {
+    "EUR": {
+      "n_pairs": 834,
+      "n_depleted": 17,
+      "depletion_auroc": 0.4963640290877673,
+      "depletion_spearman": 0.08490699303648554
+    },
+    "ADMIX_OTHER": {
+      "n_pairs": 598,
+      "n_depleted": 20,
+      "depletion_auroc": 0.48044982698961936,
+      "depletion_spearman": 0.017565255952064904
+    },
+    "EAS": {
+      "n_pairs": 434,
+      "n_depleted": 11,
+      "depletion_auroc": 0.7773479475607136,
+      "depletion_spearman": 0.03079186898069623
+    },
+    "AFR": {
+      "n_pairs": 473,
+      "n_depleted": 1,
+      "depletion_auroc": NaN,
+      "depletion_spearman": -0.01052132843033128
+    },
+    "SAS": {
+      "n_pairs": 176,
+      "n_depleted": 0,
+      "depletion_auroc": NaN,
+      "depletion_spearman": 0.18746085990089156
+    }
+  },
+  "loao_test": {
+    "loao_eur_to_noneur": {
+      "headline": {
+        "auroc": 0.707978214747311,
+        "mf_auroc": 0.7273340778473119,
+        "nonpara_auroc": 0.5051652892561983,
+        "auprc": 0.2157311603834046,
+        "lift_1pct": 7.40867104498266,
+        "spearman": 0.12787904829018198
+      },
+      "ancestries": {
+        "AFR": {
+          "auroc": 0.7149345667500431,
+          "mf_auroc": 0.7103402387061709,
+          "nonpara_auroc": 0.5051652892561983,
+          "auprc": 0.1695158080866772,
+          "lift_1pct": 5.615554425485957,
+          "spearman": 0.1530514961589623,
+          "n_screens": 4,
+          "pos": 50
+        },
+        "EAS": {
+          "auroc": 0.701021862744579,
+          "mf_auroc": 0.7443279169884527,
+          "nonpara_auroc": NaN,
+          "auprc": 0.26194651268013197,
+          "lift_1pct": 9.201787664479363,
+          "spearman": 0.10270660042140164,
+          "n_screens": 11,
+          "pos": 165
+        }
+      }
+    },
+    "loao_eas_to_other": {
+      "headline": {
+        "auroc": 0.6784034061462922,
+        "mf_auroc": 0.6711338191544025,
+        "nonpara_auroc": 0.5519011051235548,
+        "auprc": 0.22163069346874276,
+        "lift_1pct": 7.123023770882192,
+        "spearman": 0.10491929135502374
+      },
+      "ancestries": {
+        "AFR": {
+          "auroc": 0.6939494711575085,
+          "mf_auroc": 0.6780293559335336,
+          "nonpara_auroc": 0.5526859504132231,
+          "auprc": 0.18760340130134123,
+          "lift_1pct": 8.211670529729542,
+          "spearman": 0.09728215179061336,
+          "n_screens": 4,
+          "pos": 50
+        },
+        "EUR": {
+          "auroc": 0.662857341135076,
+          "mf_auroc": 0.6642382823752715,
+          "nonpara_auroc": 0.5511162598338866,
+          "auprc": 0.2556579856361443,
+          "lift_1pct": 6.034377012034843,
+          "spearman": 0.11255643091943413,
+          "n_screens": 50,
+          "pos": 978
+        }
+      }
+    }
+  }
 }

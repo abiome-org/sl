@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ MODE_DOUBLE = 4  # Combinatorial genetic double perturbation
 NUM_MODES = 5
 
 MAX_TARGETS = 6
+PAIR_FEAT_DIM = 36
 
 # Transcriptional / proteomic perturbation corpora: (name, mode, species_hint)
 PERT_CORPORA: list[tuple[str, int, str]] = [
@@ -909,14 +911,11 @@ class PrincipiaUniverse:
         return out
 
     # ------------------------------------------------------------------
-    # Fast vectorized pair biological & 2-hop KG structural features (20d)
+    # Fast vectorized pair biological, 2-hop KG, abundance & cell-state features (36d)
     # ------------------------------------------------------------------
     def _ensure_species_pair_cache(self, sp: str) -> dict[str, Any]:
         if sp in self._pair_cache:
             return self._pair_cache[sp]
-        sp_id = SP_TO_ID[sp]
-        sp_mask = self.species_ids == sp_id
-        sp_global = np.flatnonzero(sp_mask)
         gdf = pl.read_parquet(self.cache_dir / "genes.parquet").filter(pl.col("species") == sp)
         genes = gdf["gene_id"].to_list()
         g2l = {g: i for i, g in enumerate(genes)}
@@ -938,7 +937,7 @@ class PrincipiaUniverse:
         n_go = max(1, len(go_sets))
         term_ic = {t: -math.log((c + 1.0) / (n_go + 1.0)) for t, c in term_cnt.items()}
 
-        # Sparse 2-hop meta-path matrices (exact symmetric CSR)
+        # Sparse 2-hop meta-path matrices & exact row-L2-normalized 2-hop PPI cosine
         A_ppi = _norm_adj(n, ppi, g2l)
         A_str = _norm_adj(n, string, g2l)
         merged_para = dict(para)
@@ -949,36 +948,157 @@ class PrincipiaUniverse:
         P2_ps = (A_ppi @ A_str + A_str @ A_ppi).tocsr()
         P2_para_ppi = (A_para @ A_ppi + A_ppi @ A_para).tocsr()
 
-        # Observational DepMap / x0_human bridges for human (zero SL labels!)
+        # Exact row-L2-normalized binary/weighted physical PPI adjacency for 2-hop common-neighbor cosine
+        p_rows, p_cols, p_vals = [], [], []
+        for (a, b), w in ppi.items():
+            ia, ib = g2l.get(a), g2l.get(b)
+            if ia is not None and ib is not None and ia != ib and math.isfinite(w) and w > 0:
+                p_rows.extend([ia, ib])
+                p_cols.extend([ib, ia])
+                p_vals.extend([float(w), float(w)])
+        if p_rows:
+            raw_ppi = sparse.coo_matrix((np.asarray(p_vals, dtype=np.float32), (p_rows, p_cols)), shape=(n, n)).tocsr()
+            rn = np.sqrt(np.asarray(raw_ppi.power(2).sum(axis=1)).ravel())
+            U_ppi = (sparse.diags(np.where(rn > 0, 1.0 / np.maximum(rn, 1e-8), 0.0).astype(np.float32)) @ raw_ppi).tocsr()
+        else:
+            U_ppi = sparse.csr_matrix((n, n), dtype=np.float32)
+
+        # Universal cross-species protein abundance (PaxDB rank_pct centered at 0.5 -> [-0.5, +0.5])
+        pax_rank = np.zeros(n, dtype=np.float32)
+        pax_path = DATA_DIR / "features" / "protein_abundance_paxdb.parquet"
+        if pax_path.exists():
+            pdf = pl.scan_parquet(pax_path).filter(pl.col("species") == sp).select(["gene_id", "rank_pct"]).collect()
+            for g, v in zip(pdf["gene_id"].to_list(), pdf["rank_pct"].to_list()):
+                li = g2l.get(g)
+                if li is not None and v is not None and math.isfinite(v):
+                    pax_rank[li] = float(v) - 0.5
+
+        # Universal cross-species paralog family size & age (paralog_age.parquet)
+        n_paralogs = np.zeros(n, dtype=np.float32)
+        age_mya = np.zeros(n, dtype=np.float32)
+        pa_path = DATA_DIR / "features" / "paralog_age.parquet"
+        if pa_path.exists():
+            padf = pl.scan_parquet(pa_path).filter(pl.col("species") == sp).select(["gene_id", "n_paralogs", "age_median_mya"]).collect()
+            for g, np_v, ag_v in zip(padf["gene_id"].to_list(), padf["n_paralogs"].to_list(), padf["age_median_mya"].to_list()):
+                li = g2l.get(g)
+                if li is not None:
+                    if np_v is not None and math.isfinite(np_v):
+                        n_paralogs[li] = float(np_v)
+                    if ag_v is not None and math.isfinite(ag_v):
+                        age_mya[li] = float(ag_v)
+
+        # Universal cross-species exon conservation (PhastCons centered rank in [-0.5, +0.5])
+        phast_rank = np.zeros(n, dtype=np.float32)
+        ph_path = DATA_DIR / "features" / "conservation_phastcons.parquet"
+        if ph_path.exists():
+            phdf = pl.scan_parquet(ph_path).filter(pl.col("species") == sp).select(["gene_id", "exon_mean"]).collect()
+            if phdf.height > 10:
+                pvals = phdf["exon_mean"].to_numpy().astype(np.float64)
+                pfin = np.isfinite(pvals)
+                if pfin.sum() > 10:
+                    order = np.argsort(pvals[pfin], kind="mergesort")
+                    ranks = np.empty(int(pfin.sum()), dtype=np.float32)
+                    ranks[order] = np.linspace(-0.5, 0.5, int(pfin.sum()), dtype=np.float32)
+                    g_fin = [g for g, ok in zip(phdf["gene_id"].to_list(), pfin) if ok]
+                    for g, rk in zip(g_fin, ranks):
+                        li = g2l.get(g)
+                        if li is not None:
+                            phast_rank[li] = float(rk)
+
+        # Species-specific basal cell state (human x0_human.npz + DepMap + gnomAD LOEUF; spom abundance)
         dep_mat = None
         dep_g2i: dict[str, int] = {}
-        x0_expr = None
-        x0_cn = None
-        x0_g2i: dict[str, int] = {}
+        x0_ex_z = None       # (C, G_ex) globally z-scored log2(TPM+1)
+        x0_ex_pan = None     # (G_ex,) pan-cancer mean z-scored expression
+        x0_ex_unit = None    # (G_ex, C) unit-normalized for co-expression cosine
+        x0_ex_g2i: dict[str, int] = {}
+        x0_cn_z = None       # (C, G_cn)
+        x0_cn_pan = None
+        x0_cn_g2i: dict[str, int] = {}
+        ctx_to_x0: dict[str, int] = {}
+        loeuf_z = np.zeros(n, dtype=np.float32)
+        spom_ribo_z = np.zeros(n, dtype=np.float32)
+        spom_mrna_z = np.zeros(n, dtype=np.float32)
+
         if sp == "human":
             dp = DATA_DIR / "outcomes" / "depmap_26q1"
+            strip_to_mid: dict[str, str] = {}
             if (dp / "X.npy").exists():
-                Xd = np.asarray(np.load(dp / "X.npy"), dtype=np.float32)  # (1208, 18530)
+                Xd = np.asarray(np.load(dp / "X.npy"), dtype=np.float32)
                 vd = pl.read_parquet(dp / "var.parquet")["gene"].to_list()
                 mu = np.nanmean(Xd, axis=0, keepdims=True)
                 Xd = np.where(np.isfinite(Xd), Xd - np.nan_to_num(mu, 0.0), 0.0)
-                dep_mat = _l2_norm(Xd.T)  # (G, 1208)
+                dep_mat = _l2_norm(Xd.T)
                 dep_g2i = {g: i for i, g in enumerate(vd) if g}
+                if (dp / "obs.parquet").exists():
+                    obs_d = pl.read_parquet(dp / "obs.parquet")
+                    for r in obs_d.iter_rows(named=True):
+                        mid = str(r.get("ModelID") or "").strip()
+                        if not mid:
+                            continue
+                        strip_to_mid[mid] = mid
+                        for col in ("CellLineName", "StrippedCellLineName", "cell"):
+                            v = r.get(col)
+                            if v:
+                                strip_to_mid[re.sub(r"[^A-Z0-9]", "", str(v).upper())] = mid
             x0p = DATA_DIR / "x0_human.npz"
-            if x0p.exists() and dep_mat is not None:
+            if x0p.exists():
                 z = np.load(x0p, allow_pickle=True)
-                if "expr" in z and "genes" in z:
-                    x0_g = [str(g) for g in z["genes"]]
-                    x0_g2i = {g: i for i, g in enumerate(x0_g)}
-                    ex = np.nan_to_num(z["expr"].astype(np.float32), 0.0)
-                    if ex.shape[0] == len(x0_g):
-                        ex = ex - ex.mean(axis=1, keepdims=True)
-                        x0_expr = _l2_norm(ex)
-                    if "cn" in z:
-                        cn = np.nan_to_num(z["cn"].astype(np.float32), 0.0)
-                        if cn.shape[0] == len(x0_g):
-                            cn = cn - cn.mean(axis=1, keepdims=True)
-                            x0_cn = _l2_norm(cn)
+                if "ids" in z and "expression_values" in z and "expression_genes" in z:
+                    x0_ids = [str(x) for x in z["ids"]]
+                    id_to_row = {mid: i for i, mid in enumerate(x0_ids)}
+                    for key_s, mid in strip_to_mid.items():
+                        if mid in id_to_row:
+                            ctx_to_x0[key_s] = id_to_row[mid]
+                    for mid, i in id_to_row.items():
+                        ctx_to_x0[mid] = i
+
+                    ex_genes = [str(g) for g in z["expression_genes"]]
+                    x0_ex_g2i = {g: i for i, g in enumerate(ex_genes)}
+                    ex_raw = np.asarray(z["expression_values"], dtype=np.float32)  # (C, G)
+                    fin_e = np.isfinite(ex_raw)
+                    g_mu = float(ex_raw[fin_e].mean()) if fin_e.any() else 0.0
+                    g_sd = max(float(ex_raw[fin_e].std()), 1e-4) if fin_e.any() else 1.0
+                    x0_ex_z = np.where(fin_e, np.clip((ex_raw - g_mu) / g_sd, -4.0, 4.0), np.nan).astype(np.float32)
+                    x0_ex_pan = np.nan_to_num(np.nanmean(x0_ex_z, axis=0), nan=0.0).astype(np.float32)
+                    ex_c = np.where(fin_e, x0_ex_z - x0_ex_pan[None, :], 0.0).astype(np.float32)
+                    x0_ex_unit = _l2_norm(ex_c.T)  # (G, C)
+
+                    if "copy_number_values" in z and "copy_number_genes" in z:
+                        cn_genes = [str(g) for g in z["copy_number_genes"]]
+                        x0_cn_g2i = {g: i for i, g in enumerate(cn_genes)}
+                        cn_raw = np.asarray(z["copy_number_values"], dtype=np.float32)
+                        fin_c = np.isfinite(cn_raw)
+                        c_mu = float(cn_raw[fin_c].mean()) if fin_c.any() else 1.0
+                        c_sd = max(float(cn_raw[fin_c].std()), 1e-4) if fin_c.any() else 1.0
+                        x0_cn_z = np.where(fin_c, np.clip((cn_raw - c_mu) / c_sd, -4.0, 4.0), np.nan).astype(np.float32)
+                        x0_cn_pan = np.nan_to_num(np.nanmean(x0_cn_z, axis=0), nan=0.0).astype(np.float32)
+
+            gno_p = DATA_DIR / "features" / "constraint_gnomad.parquet"
+            if gno_p.exists():
+                gdf_l = pl.read_parquet(gno_p).select(["gene_id", "loeuf"])
+                lv = gdf_l["loeuf"].to_numpy().astype(np.float32)
+                lfin = np.isfinite(lv)
+                if lfin.sum() > 16:
+                    l_mu, l_sd = float(lv[lfin].mean()), max(float(lv[lfin].std()), 1e-4)
+                    for g, v in zip(gdf_l["gene_id"].to_list(), lv):
+                        li = g2l.get(g)
+                        if li is not None and math.isfinite(v):
+                            loeuf_z[li] = float(np.clip((v - l_mu) / l_sd, -4.0, 4.0))
+
+        elif sp == "spom":
+            ab_p = DATA_DIR / "features" / "expr_spom_abundance.parquet"
+            if ab_p.exists():
+                adf = pl.read_parquet(ab_p).select(["gene_id", "ribosome_occupancy", "log10_mrna_cpc"])
+                for col_name, target_arr in (("ribosome_occupancy", spom_ribo_z), ("log10_mrna_cpc", spom_mrna_z)):
+                    vals = adf[col_name].to_numpy().astype(np.float32)
+                    fin = np.isfinite(vals)
+                    if fin.sum() > 16:
+                        mu, sd = float(vals[fin].mean()), max(float(vals[fin].std()), 1e-4)
+                        for g, v in zip(adf["gene_id"].to_list(), vals):
+                            li = g2l.get(g)
+                            if li is not None and math.isfinite(v):
+                                target_arr[li] = float(np.clip((v - mu) / sd, -4.0, 4.0))
 
         self._pair_cache[sp] = {
             "g2l": g2l,
@@ -993,11 +1113,24 @@ class PrincipiaUniverse:
             "P2_ppi": P2_ppi,
             "P2_ps": P2_ps,
             "P2_para_ppi": P2_para_ppi,
+            "U_ppi": U_ppi,
+            "pax_rank": pax_rank,
+            "n_paralogs": n_paralogs,
+            "age_mya": age_mya,
+            "phast_rank": phast_rank,
             "dep_mat": dep_mat,
             "dep_g2i": dep_g2i,
-            "x0_expr": x0_expr,
-            "x0_cn": x0_cn,
-            "x0_g2i": x0_g2i,
+            "x0_ex_z": x0_ex_z,
+            "x0_ex_pan": x0_ex_pan,
+            "x0_ex_unit": x0_ex_unit,
+            "x0_ex_g2i": x0_ex_g2i,
+            "x0_cn_z": x0_cn_z,
+            "x0_cn_pan": x0_cn_pan,
+            "x0_cn_g2i": x0_cn_g2i,
+            "ctx_to_x0": ctx_to_x0,
+            "loeuf_z": loeuf_z,
+            "spom_ribo_z": spom_ribo_z,
+            "spom_mrna_z": spom_mrna_z,
         }
         return self._pair_cache[sp]
 
@@ -1007,10 +1140,11 @@ class PrincipiaUniverse:
         genes_a: list[str],
         genes_b: list[str],
         universal_only: bool = False,
+        contexts: list[str] | None = None,
     ) -> np.ndarray:
-        """Compute 20 strictly symmetric biological + 2-hop KG + observational pair features."""
+        """Compute 36 strictly symmetric biological, 2-hop KG, abundance & cell-state features."""
         n = len(genes_a)
-        feats = np.zeros((n, 20), dtype=np.float32)
+        feats = np.zeros((n, PAIR_FEAT_DIM), dtype=np.float32)
         if sp not in SP_TO_ID or n == 0:
             return feats
         pc = self._ensure_species_pair_cache(sp)
@@ -1024,7 +1158,6 @@ class PrincipiaUniverse:
         gb_glob = np.array([self.key_to_i.get((sp, b), 0) for b in genes_b], dtype=np.int32)
 
         # Universal view cosines (slices of X_univ)
-        # esmc: [0:128], saprot: [128:192], harrier: [192:256], qwen: [256:320], medcpt: [320:384], ppi_ctx: [401:497]
         U = self.X_univ
         feats[:, 0] = (U[ga_glob, 0:128] * U[gb_glob, 0:128]).sum(axis=1)
         feats[:, 1] = (U[ga_glob, 128:192] * U[gb_glob, 128:192]).sum(axis=1)
@@ -1033,7 +1166,7 @@ class PrincipiaUniverse:
         feats[:, 4] = (U[ga_glob, 320:384] * U[gb_glob, 320:384]).sum(axis=1)
         feats[:, 5] = (U[ga_glob, 401:497] * U[gb_glob, 401:497]).sum(axis=1)
 
-        # 2-hop sparse CSR lookups
+        # 2-hop sparse CSR lookups & exact 2-hop PPI common-neighbor cosine
         valid_l = (la >= 0) & (lb >= 0)
         if valid_l.any():
             vi = np.flatnonzero(valid_l)
@@ -1041,14 +1174,38 @@ class PrincipiaUniverse:
             feats[vi, 6] = np.log1p(np.maximum(0.0, np.asarray(pc["P2_ppi"][va, vb]).ravel()))
             feats[vi, 7] = np.log1p(np.maximum(0.0, np.asarray(pc["P2_ps"][va, vb]).ravel()))
             feats[vi, 8] = np.log1p(np.maximum(0.0, np.asarray(pc["P2_para_ppi"][va, vb]).ravel()))
+            U_ppi = pc["U_ppi"]
+            if U_ppi.nnz > 0:
+                feats[vi, 23] = np.asarray(U_ppi[va].multiply(U_ppi[vb]).sum(axis=1)).ravel()
 
-        # 1-hop edges & ontology IC overlaps
+            # Universal cross-species PaxDB basal abundance (centered rank in [-0.5, +0.5])
+            pa_r = pc["pax_rank"][va]
+            pb_r = pc["pax_rank"][vb]
+            feats[vi, 20] = np.minimum(pa_r, pb_r)
+            feats[vi, 21] = 0.5 * (pa_r + pb_r)
+            feats[vi, 22] = np.abs(pa_r - pb_r)
+
+            # Universal cross-species PhastCons conservation
+            ca_r = pc["phast_rank"][va]
+            cb_r = pc["phast_rank"][vb]
+            feats[vi, 26] = np.minimum(ca_r, cb_r)
+            feats[vi, 27] = 0.5 * (ca_r + cb_r)
+
+        # 1-hop edges, ontology IC overlaps & paralog family-size/age features
+        n_par = pc["n_paralogs"]
+        age_m = pc["age_mya"]
         for i, (a, b) in enumerate(zip(genes_a, genes_b)):
             k = (a, b) if a < b else (b, a)
             feats[i, 9] = ppi.get(k, 0.0)
             feats[i, 10] = string.get(k, 0.0)
-            feats[i, 11] = para.get(k, 0.0)
-            feats[i, 12] = diam.get(k, 0.0)
+            p_w = para.get(k, 0.0)
+            d_w = diam.get(k, 0.0)
+            feats[i, 11] = p_w
+            feats[i, 12] = d_w
+            if (p_w > 0.0 or d_w > 0.0) and la[i] >= 0 and lb[i] >= 0:
+                mx_np = max(float(n_par[la[i]]), float(n_par[lb[i]]))
+                feats[i, 24] = 1.0 / math.log1p(1.0 + mx_np)
+                feats[i, 25] = math.log1p(0.5 * (float(age_m[la[i]]) + float(age_m[lb[i]]))) / 8.0
             sa, sb = go_sets.get(a), go_sets.get(b)
             if sa and sb:
                 inter = sa & sb
@@ -1068,10 +1225,9 @@ class PrincipiaUniverse:
                 if ri:
                     feats[i, 17] = len(ri) / len(ra | rb)
 
-        # Species-specific virtual-cell & DepMap co-essentiality (zeroed in universal_only/xspecies mode)
+        # Species-specific & cell-line context basal state features (strictly zeroed in universal_only/xspecies mode)
         if not universal_only:
             S = self.X_spec
-            # state_se600m + tahoe_x1_3b + go_svd cosine average
             feats[:, 18] = (S[ga_glob, 0:64] * S[gb_glob, 0:64]).sum(axis=1)
             if pc["dep_mat"] is not None:
                 dm = pc["dep_mat"]
@@ -1082,4 +1238,109 @@ class PrincipiaUniverse:
                 if vm.any():
                     vi = np.flatnonzero(vm)
                     feats[vi, 19] = (dm[da[vi]] * dm[db[vi]]).sum(axis=1)
+
+            if sp == "human":
+                # Cell-line basal transcriptome & copy number x0(c) (fallback to pan-cancer mean for unmapped lines)
+                if pc["x0_ex_z"] is not None:
+                    ex_z = pc["x0_ex_z"]
+                    ex_pan = pc["x0_ex_pan"]
+                    ex_unit = pc["x0_ex_unit"]
+                    eg = pc["x0_ex_g2i"]
+                    c2r = pc["ctx_to_x0"]
+                    ea_i = np.array([eg.get(a, -1) for a in genes_a], dtype=np.int32)
+                    eb_i = np.array([eg.get(b, -1) for b in genes_b], dtype=np.int32)
+                    ve = (ea_i >= 0) & (eb_i >= 0)
+                    if ve.any():
+                        vi = np.flatnonzero(ve)
+                        vai, vbi = ea_i[vi], eb_i[vi]
+                        va_val = ex_pan[vai].copy()
+                        vb_val = ex_pan[vbi].copy()
+                        if contexts is not None:
+                            c_rows = np.full(len(vi), -1, dtype=np.int32)
+                            ctx_cache: dict[str, int] = {}
+                            for k_j, idx_orig in enumerate(vi):
+                                c_str = contexts[idx_orig]
+                                ci = ctx_cache.get(c_str)
+                                if ci is None:
+                                    ci = -1
+                                    if "|ACH-" in c_str:
+                                        ci = c2r.get(c_str.split("|")[1], -1)
+                                    if ci < 0:
+                                        ci = c2r.get(re.sub(r"[^A-Z0-9]", "", c_str.split("|")[0].upper()), -1)
+                                    ctx_cache[c_str] = ci
+                                c_rows[k_j] = ci
+                            has_c = c_rows >= 0
+                            if has_c.any():
+                                hc_i = np.flatnonzero(has_c)
+                                ea_c = ex_z[c_rows[hc_i], vai[hc_i]]
+                                eb_c = ex_z[c_rows[hc_i], vbi[hc_i]]
+                                ok_a = np.isfinite(ea_c)
+                                ok_b = np.isfinite(eb_c)
+                                va_val[hc_i[ok_a]] = ea_c[ok_a]
+                                vb_val[hc_i[ok_b]] = eb_c[ok_b]
+                        feats[vi, 28] = np.minimum(va_val, vb_val)
+                        feats[vi, 29] = 0.5 * (va_val + vb_val)
+                        feats[vi, 30] = np.abs(va_val - vb_val)
+                        feats[vi, 31] = (ex_unit[vai] * ex_unit[vbi]).sum(axis=1)
+
+                if pc["x0_cn_z"] is not None:
+                    cn_z = pc["x0_cn_z"]
+                    cn_pan = pc["x0_cn_pan"]
+                    cg = pc["x0_cn_g2i"]
+                    c2r = pc["ctx_to_x0"]
+                    ca_i = np.array([cg.get(a, -1) for a in genes_a], dtype=np.int32)
+                    cb_i = np.array([cg.get(b, -1) for b in genes_b], dtype=np.int32)
+                    vc = (ca_i >= 0) & (cb_i >= 0)
+                    if vc.any():
+                        vi = np.flatnonzero(vc)
+                        vai, vbi = ca_i[vi], cb_i[vi]
+                        va_c = cn_pan[vai].copy()
+                        vb_c = cn_pan[vbi].copy()
+                        if contexts is not None:
+                            c_rows = np.full(len(vi), -1, dtype=np.int32)
+                            ctx_cache = {}
+                            for k_j, idx_orig in enumerate(vi):
+                                c_str = contexts[idx_orig]
+                                ci = ctx_cache.get(c_str)
+                                if ci is None:
+                                    ci = -1
+                                    if "|ACH-" in c_str:
+                                        ci = c2r.get(c_str.split("|")[1], -1)
+                                    if ci < 0:
+                                        ci = c2r.get(re.sub(r"[^A-Z0-9]", "", c_str.split("|")[0].upper()), -1)
+                                    ctx_cache[c_str] = ci
+                                c_rows[k_j] = ci
+                            has_c = c_rows >= 0
+                            if has_c.any():
+                                hc_i = np.flatnonzero(has_c)
+                                ca_c = cn_z[c_rows[hc_i], vai[hc_i]]
+                                cb_c = cn_z[c_rows[hc_i], vbi[hc_i]]
+                                ok_a = np.isfinite(ca_c)
+                                ok_b = np.isfinite(cb_c)
+                                va_c[hc_i[ok_a]] = ca_c[ok_a]
+                                vb_c[hc_i[ok_b]] = cb_c[ok_b]
+                        feats[vi, 32] = np.minimum(va_c, vb_c)
+
+                if valid_l.any():
+                    vi = np.flatnonzero(valid_l)
+                    lz = pc["loeuf_z"]
+                    feats[vi, 33] = -np.maximum(lz[la[vi]], lz[lb[vi]])
+                feats[:, 34] = (S[ga_glob, 128:192] * S[gb_glob, 128:192]).sum(axis=1)
+                feats[:, 35] = (S[ga_glob, 192:256] * S[gb_glob, 192:256]).sum(axis=1)
+
+            elif sp == "spom":
+                if valid_l.any():
+                    vi = np.flatnonzero(valid_l)
+                    ra, rb = pc["spom_ribo_z"][la[vi]], pc["spom_ribo_z"][lb[vi]]
+                    ma, mb = pc["spom_mrna_z"][la[vi]], pc["spom_mrna_z"][lb[vi]]
+                    feats[vi, 28] = np.minimum(ra, rb)
+                    feats[vi, 29] = 0.5 * (ra + rb)
+                    feats[vi, 30] = np.minimum(ma, mb)
+                    feats[vi, 31] = 0.5 * (ma + mb)
+                feats[:, 32] = (S[ga_glob, 64:96] * S[gb_glob, 64:96]).sum(axis=1)
+                feats[:, 33] = (S[ga_glob, 96:128] * S[gb_glob, 96:128]).sum(axis=1)
+
+            else:
+                feats[:, 32] = (S[ga_glob, 64:96] * S[gb_glob, 64:96]).sum(axis=1)
+                feats[:, 33] = (S[ga_glob, 96:128] * S[gb_glob, 96:128]).sum(axis=1)
         return np.nan_to_num(feats, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
