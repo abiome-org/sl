@@ -9,6 +9,7 @@ import time
 import numpy as np
 import polars as pl
 
+from sl.ancestry import build_loao_splits
 from sl.data import build_benchmark
 from sl.env import ActiveDiscoveryEnv, LatentEpistasisEnv
 from sl.eval import evaluate, format_leaderboard, save_result
@@ -18,7 +19,7 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="slb", description="SLB 1: Strict CV3 Synthetic Lethality Benchmark & RL Env")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pb = sub.add_parser("build", help="Build SLB 1 CV3 benchmark splits")
+    pb = sub.add_parser("build", help="Build SLB 1 CV3, cross-species, and LOAO benchmark splits")
     pb.add_argument("--force", action="store_true")
 
     pe = sub.add_parser("eval", help="Evaluate a predictions parquet")
@@ -32,7 +33,7 @@ def main() -> None:
     pe.add_argument("--boot", type=int, default=0)
 
     plb = sub.add_parser("leaderboard", help="Print Markdown leaderboard")
-    plb.add_argument("--track", default="cv3", choices=["cv3", "human", "xspecies"])
+    plb.add_argument("--track", default="cv3", choices=["cv3", "human", "xspecies", "loao"])
 
     sub.add_parser("env-check", help="Benchmark RL environment speed & sanity")
 
@@ -40,6 +41,7 @@ def main() -> None:
     if args.cmd == "build":
         t0 = time.perf_counter()
         counts = build_benchmark(force=args.force)
+        counts.update(build_loao_splits(force=args.force))
         dt = time.perf_counter() - t0
         print(f"Built SLB 1 in {dt:.1f}s:")
         for k, v in counts.items():

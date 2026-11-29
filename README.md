@@ -33,9 +33,10 @@ Tracks:
 - **Strict CV3:** headline metrics averaged equally across the three multi-screen species (`human`, `scer`, `spom`).
 - **Human CV3:** the `68` scored human test screens (`1,589` positives).
 - **Cross-Species Zero-Shot:** `3,206,865` non-human training pairs evaluated on `123,681` held-out human pairs (`68` scored screens, zero human SL labels in training).
-- **Leave-One-Ancestry-Out (LOAO):** simultaneous CV3 and ancestry-disjoint human transfer using SNP-inferred cell-line ancestries (Dutil et al., 2019; `70 / 76` human contexts mapped: `52 EUR`, `14 EAS`, `4 AFR`, `0 SAS/AMR`):
-  - **`EUR → Non-EUR`:** train on European-ancestry screens (`73` screens, `2,472` positives), test on unseen genes in East Asian (`11` screens) and African-ancestry (`4` screens: `RKO`, `NCI-H23`, `HeLa`) lines.
-  - **`EAS → Other`:** train on East Asian screens (`15` screens, `392` positives), test on unseen genes in European (`50` screens) and African-ancestry (`4` screens) lines.
+- **Leave-One-Ancestry-Out (LOAO):** 3-fold CV3 × ancestry-disjoint human transfer using SNP-inferred cell-line ancestries (Dutil et al., 2019; `70 / 76` human contexts mapped: `52 EUR`, `14 EAS`, `4 AFR`, `0 SAS/AMR`). Each fold holds out one ancestry for testing on unseen gene families and trains strictly on the remaining two:
+  - **Hold out `AFR` (`EUR + EAS → AFR`):** `88` train screens (`2,864` pos) → `4` `AFR` test screens (`RKO`, `NCI-H23`, `HeLa`).
+  - **Hold out `EAS` (`EUR + AFR → EAS`):** `78` train screens (`2,580` pos) → `11` `EAS` test screens.
+  - **Hold out `EUR` (`EAS + AFR → EUR`):** `20` train screens (`500` pos) → `50` `EUR` test screens.
 
 Metrics are computed per screen and weighted by $\sqrt{\text{positives}}$ within each species (LOAO macro-averages equally across test ancestry groups):
 - **AUROC:** hit ranking (`0.50` is chance; on human screens, cross-study wet-lab reproducibility of the same gene pair is `0.736`).
@@ -114,18 +115,21 @@ Metrics are computed per screen and weighted by $\sqrt{\text{positives}}$ within
 | 15 | `mit4sl` | Multi-Omics Triplet Metric | 2025 | **0.605** | 0.638 | 0.507 | 3.73x | 0.083 |
 | 16 | `random` | control | — | **0.490** | 0.500 | 0.483 | 0.59x | 0.007 |
 
-### Leave-One-Ancestry-Out (CV3 × ancestry-disjoint human transfer)
+### Leave-One-Ancestry-Out (3-fold CV3 × ancestry-disjoint human transfer)
 
-| Model | `EUR → Non-EUR` Macro | `EUR → Non-EUR` MF | `AFR` / `EAS` | `EAS → Other` Macro | `EAS → Other` MF | `AFR` / `EUR` |
-|---|---:|---:|---|---:|---:|---|
-| `principia_s` | **0.737** | 0.706 | 0.750 / **0.724** | **0.725** | 0.674 | 0.734 / **0.716** |
-| `principia_xs` | 0.715 | 0.719 | 0.740 / 0.690 | 0.710 | 0.681 | **0.760** / 0.661 |
-| `x0_basal_expr` (0 SL labels) | 0.726 | 0.696 | **0.765** / 0.688 | 0.700 | **0.689** | **0.765** / 0.635 |
-| `principia_m` | 0.708 | **0.727** | 0.715 / 0.701 | 0.678 | 0.671 | 0.694 / 0.663 |
-| `synleaf` | 0.711 | 0.707 | 0.725 / 0.698 | 0.635 | 0.669 | 0.632 / 0.638 |
-| `bio_prior` (control) | 0.684 | 0.674 | 0.700 / 0.668 | 0.679 | 0.676 | 0.700 / 0.657 |
-| `single_fitness_only` (control) | 0.632 | 0.514 | 0.642 / 0.623 | 0.614 | 0.479 | 0.642 / 0.586 |
-| `random` (control) | 0.519 | 0.517 | 0.523 / 0.515 | 0.535 | 0.543 | 0.575 / 0.494 |
+| # | Model | Family | Year | LOAO Macro | Matched-Fit | Lift@1% | Spearman ρ | AFR / EAS / EUR |
+|---|---|---|---|---:|---:|---:|---:|---|
+| 1 | `principia_s` | Principia World Model | 2026 | **0.724** | 0.734 | 6.27x | 0.140 | 0.732 / **0.737** / **0.703** |
+| 2 | `kr4sl` | Heterogeneous KG Reasoning | 2024 | **0.718** | **0.735** | 6.95x | 0.118 | **0.789** / 0.710 / 0.655 |
+| 3 | `principia_m` | Principia World Model | 2026 | **0.706** | 0.702 | 7.74x | **0.146** | 0.725 / 0.717 / 0.675 |
+| 4 | `principia_xs` | Principia World Model | 2026 | **0.704** | 0.670 | **8.28x** | 0.144 | 0.727 / 0.718 / 0.666 |
+| 5 | `elisl` | Early-Late Tree Ensemble | 2025 | **0.700** | 0.705 | 6.84x | 0.107 | 0.773 / 0.658 / 0.669 |
+| 6 | `x0_basal_expr` | control (0 SL labels) | — | **0.696** | 0.684 | 2.87x | 0.130 | 0.765 / 0.688 / 0.635 |
+| 7 | `synleaf` | PoE-VAE + RGCN | 2026 | **0.687** | 0.666 | 7.83x | 0.068 | 0.740 / 0.714 / 0.608 |
+| 8 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2026 | **0.680** | 0.665 | 7.77x | 0.085 | 0.685 / 0.729 / 0.627 |
+| 9 | `bio_prior` | control | — | **0.675** | 0.667 | 2.80x | 0.103 | 0.700 / 0.668 / 0.657 |
+| 10 | `single_fitness_only` | control | — | **0.617** | 0.521 | 3.33x | 0.056 | 0.642 / 0.623 / 0.586 |
+| 11 | `random` | control | — | **0.495** | 0.517 | 3.10x | -0.016 | 0.503 / 0.494 / 0.488 |
 
 ## RL environments
 
@@ -152,7 +156,7 @@ Raw screens, features, and perturbation corpora live under `data/` (not committe
 pip install -e .
 slb build
 slb eval preds.parquet --split test --boot 100 --name my_model --family my_family --year 2026
-slb leaderboard --track cv3       # also: human, xspecies
+slb leaderboard --track cv3       # also: human, xspecies, loao
 slb env-check && pytest -q
 ```
 
@@ -161,7 +165,7 @@ slb env-check && pytest -q
 ```text
 src/sl/
   data.py              # CV3 homology-disjoint and cross-species split builder
-  ancestry.py          # SNP-inferred cell-line ancestry, LOAO splits & clinical eval
+  ancestry.py          # SNP-inferred cell-line ancestry and 3-fold LOAO splits & eval
   ancestry_ecla.csv.gz # Dutil et al. (2019) ECLA cell-line ADMIXTURE proportions
   eval.py              # Screen-weighted metrics, Matched-Fit AUROC, bootstrap CIs
   features.py          # Multi-omics, embedding, and perturbation feature loaders
@@ -170,7 +174,7 @@ src/sl/
   cli.py               # `slb` command-line tool
 models/
   principia.py         # Principia perturbation world model (XS / S / M)
-  loao_baselines.py    # Leave-One-Ancestry-Out controls and SynLeaF evaluation
+  loao_baselines.py    # 3-fold LOAO controls and literature baselines
   synleaf.py           # SynLeaF: PoE-VAE + inductive RGCN
   tahoe_pie.py         # Tahoe-x1 3B + PIE Perceiver-IO
   kr4sl.py             # KR4SL: 5-relation KG GNN + 2-hop meta-paths

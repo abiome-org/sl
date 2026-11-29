@@ -340,6 +340,28 @@ def format_leaderboard(track: str = "cv3") -> str:
                 f"| {h:.3f} / {sc:.3f} / {sm:.3f} |"
             )
         return "\n".join(lines)
+    if track == "loao":
+        rows = load_results("loao")
+        if not rows:
+            return "No LOAO results recorded yet."
+        header = (
+            "| # | Model | Family | Year | LOAO Macro | Matched-Fit | Lift@1% | Spearman ρ | AFR / EAS / EUR |\n"
+            "|---|---|---|---|---:|---:|---:|---:|---|"
+        )
+        lines = [header]
+        for i, r in enumerate(rows, 1):
+            hl = r["headline"]
+            anc = r.get("ancestries", {})
+            af = anc.get("AFR", {}).get("auroc", float("nan"))
+            ea = anc.get("EAS", {}).get("auroc", float("nan"))
+            eu = anc.get("EUR", {}).get("auroc", float("nan"))
+            lines.append(
+                f"| {i} | `{r['name']}` | {r.get('family', '')} | {r.get('year', '')} "
+                f"| **{hl['auroc']:.3f}** | {hl['mf_auroc']:.3f} | {hl['lift_1pct']:.2f}x "
+                f"| {hl['spearman']:.3f} | {af:.3f} / {ea:.3f} / {eu:.3f} |"
+            )
+        return "\n".join(lines)
+
     header = (
         "| # | Model | Family | Year | Zero-Shot Human AUROC | Matched-Fit | Non-Paralog | Lift@1% | Spearman ρ |\n"
         "|---|---|---|---|---:|---:|---:|---:|---:|"

@@ -1,4 +1,4 @@
-"""Genetically inferred human cell-line ancestry and Leave-One-Ancestry-Out (LOAO) SLB 1 tracks.
+"""Genetically inferred human cell-line ancestry and 3-fold Leave-One-Ancestry-Out (LOAO) SLB splits.
 
 Ancestry proportions come from SNP-array ADMIXTURE estimates across 1,393 CCLE/COSMIC cell lines:
   Dutil et al. (2019), "An Interactive Resource to Probe Genetic Diversity and Estimated Ancestry
@@ -15,20 +15,30 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-import scipy.sparse as sp
 
 from sl.data import DATA_DIR, SLB_DIR, ensure_data_links, load_split
-from sl.eval import _eval_screen, _weighted_avg, fast_auroc
+from sl.eval import _eval_screen, _weighted_avg
 
 ECLA_PATH = Path(__file__).resolve().parent / "ancestry_ecla.csv.gz"
 SUPERPOPS = ("EUR", "EAS", "AFR", "SAS", "AMR")
+LOAO_ANCESTRIES = ("AFR", "EAS", "EUR")
 DOMINANT_THRESHOLD = 0.50
 
-# Documented Cell Model Passports / Cellosaurus fallback only for well-characterized lines absent from ECLA
+# Documented Cellosaurus origins for well-characterized lines absent from ECLA
 _KNOWN_NON_ECLA_ANCESTRY: dict[str, str] = {
     "HSC5": "EAS",  # Japanese squamous cell carcinoma (JCRB1016)
     "PC9": "EAS",   # Japanese lung adenocarcinoma (ECACC 90071810)
 }
+
+LOAO_FOLDS: tuple[tuple[str, str, str, str], ...] = tuple(
+    (
+        anc,
+        f"loao_no_{anc.lower()}_train",
+        f"loao_no_{anc.lower()}_val",
+        f"loao_{anc.lower()}_test",
+    )
+    for anc in LOAO_ANCESTRIES
+)
 
 
 def _norm_key(name: str) -> str:
@@ -80,8 +90,7 @@ def _load_depmap_rrids() -> dict[str, str]:
     if not p.exists():
         return rr_map
     dep = pl.read_parquet(p)
-    cols = dep.columns
-    if "RRID" not in cols:
+    if "RRID" not in dep.columns:
         return rr_map
     for r in dep.iter_rows(named=True):
         rr = str(r["RRID"] or "").upper().replace("RRID:", "").strip()
@@ -100,7 +109,7 @@ def _load_depmap_rrids() -> dict[str, str]:
 
 
 def infer_context_ancestry(contexts: list[str] | None = None) -> pl.DataFrame:
-    """Return genetically inferred ancestry table for SLB 1 human cell-line contexts."""
+    """Return genetically inferred ancestry table for SLB human cell-line contexts."""
     if contexts is None:
         ctx_set: set[str] = set()
         for sp_name in ("train", "val", "test"):
@@ -137,21 +146,13 @@ def infer_context_ancestry(contexts: list[str] | None = None) -> pl.DataFrame:
 
 
 def build_loao_splits(force: bool = False) -> dict[str, int]:
-    """Build strict CV3 x Ancestry-Disjoint Leave-One-Ancestry-Out (LOAO) human splits.
+    """Build 3-fold CV3 x Ancestry-Disjoint Leave-One-Ancestry-Out (LOAO) human splits.
 
-    Tracks:
-      1. `loao_eur_to_noneur`: train/val strictly on EUR human screens -> test zero-shot on unseen-gene EAS + AFR.
-      2. `loao_eas_to_other`:  train/val strictly on EAS human screens -> test zero-shot on unseen-gene EUR + AFR.
+    Each fold holds out one ancestry group (`AFR`, `EAS`, or `EUR`) for testing on unseen
+    gene families, while training and validating strictly on the remaining two ancestries.
     """
     ensure_data_links()
-    out_names = (
-        "pairs_loao_eur_train.parquet",
-        "pairs_loao_eur_val.parquet",
-        "pairs_loao_noneur_test.parquet",
-        "pairs_loao_eas_train.parquet",
-        "pairs_loao_eas_val.parquet",
-        "pairs_loao_other_test.parquet",
-    )
+    out_names = [f"pairs_{name}.parquet" for _, tr, va, te in LOAO_FOLDS for name in (tr, va, te)]
     if not force and all((SLB_DIR / fn).exists() for fn in out_names):
         return {Path(fn).stem: pl.scan_parquet(SLB_DIR / fn).select(pl.len()).collect().item() for fn in out_names}
 
@@ -162,32 +163,27 @@ def build_loao_splits(force: bool = False) -> dict[str, int]:
     def _subset(split_name: str, allowed: set[str]) -> pl.DataFrame:
         df = load_split(split_name, species="human")
         keep = [ctx_map.get(c, "Unmapped") in allowed for c in df["context"].to_list()]
-        return (
-            df.filter(pl.Series(keep))
-            .drop("row_id")
-            .with_row_index("row_id")
-        )
+        return df.filter(pl.Series(keep)).drop("row_id").with_row_index("row_id")
 
-    splits = {
-        "pairs_loao_eur_train": _subset("train", {"EUR"}),
-        "pairs_loao_eur_val": _subset("val", {"EUR"}),
-        "pairs_loao_noneur_test": _subset("test", {"EAS", "AFR"}),
-        "pairs_loao_eas_train": _subset("train", {"EAS"}),
-        "pairs_loao_eas_val": _subset("val", {"EAS"}),
-        "pairs_loao_other_test": _subset("test", {"EUR", "AFR"}),
-    }
     counts: dict[str, int] = {}
-    for stem, sdf in splits.items():
-        sdf.write_parquet(SLB_DIR / f"{stem}.parquet")
-        counts[stem] = len(sdf)
+    for held_out, tr_name, va_name, te_name in LOAO_FOLDS:
+        train_ancs = set(LOAO_ANCESTRIES) - {held_out}
+        for split_key, src_split, allowed in (
+            (tr_name, "train", train_ancs),
+            (va_name, "val", train_ancs),
+            (te_name, "test", {held_out}),
+        ):
+            sdf = _subset(src_split, allowed)
+            sdf.write_parquet(SLB_DIR / f"pairs_{split_key}.parquet")
+            counts[f"pairs_{split_key}"] = len(sdf)
     return counts
 
 
-def evaluate_loao(
+def evaluate_loao_fold(
     preds: pl.DataFrame | np.ndarray,
-    split: str = "loao_noneur_test",
+    split: str,
 ) -> dict[str, Any]:
-    """Score predictions on a Leave-One-Ancestry-Out split with per-ancestry & macro headlines."""
+    """Score predictions on one LOAO split (single held-out ancestry or train/val fold)."""
     build_loao_splits(force=False)
     df = load_split(split)
     anc_path = SLB_DIR / "human_context_ancestry.parquet"
@@ -240,13 +236,11 @@ def evaluate_loao(
             "pos": int(sum(s["pos"] for s in sc_list)),
         }
 
-    # Headline = equal-weight macro-average across present ancestry groups (so AFR is not drowned by EAS/EUR)
     present_ancs = sorted(anc_summary.keys())
-    headline = {
-        m: float(np.nanmean([anc_summary[a][m] for a in present_ancs])) if present_ancs else float("nan")
-        for m in metrics
-    }
-    # Also include pooled screen-weighted average across all test screens in this split
+    headline: dict[str, float] = {}
+    for m in metrics:
+        vals = [anc_summary[a][m] for a in present_ancs if np.isfinite(anc_summary[a][m])]
+        headline[m] = float(np.mean(vals)) if vals else float("nan")
     all_sc = list(screens.values())
     all_w = [float(np.sqrt(s["pos"])) for s in all_sc]
     pooled = {m: _weighted_avg([(s[m], w) for s, w in zip(all_sc, all_w)]) for m in metrics}
@@ -261,151 +255,33 @@ def evaluate_loao(
     }
 
 
-def ancestry_breakdown_from_result(result: dict[str, Any]) -> dict[str, dict[str, float]]:
-    """Compute genetically inferred EUR/EAS/AFR summary from any existing CV3 or X-Species result dict."""
-    anc_path = SLB_DIR / "human_context_ancestry.parquet"
-    anc_df = pl.read_parquet(anc_path) if anc_path.exists() else infer_context_ancestry()
-    ctx_map = dict(zip(anc_df["context"].to_list(), anc_df["ancestry"].to_list()))
-
-    by_anc: dict[str, list[dict[str, float]]] = {}
-    for k, s in result.get("screens", {}).items():
-        if not k.startswith("human:"):
-            continue
-        ctx = k.split(":", 2)[2]
-        anc = ctx_map.get(ctx, "Unmapped")
-        if anc in ("EUR", "EAS", "AFR"):
-            by_anc.setdefault(anc, []).append(s)
-
+def combine_loao_folds(fold_results: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate the 3 held-out ancestry folds (`AFR`, `EAS`, `EUR`) into one LOAO summary."""
     metrics = ("auroc", "mf_auroc", "nonpara_auroc", "auprc", "lift_1pct", "spearman")
-    out: dict[str, dict[str, float]] = {}
-    for anc, sc_list in sorted(by_anc.items()):
-        weights = [float(np.sqrt(s["pos"])) for s in sc_list]
-        out[anc] = {
-            **{m: _weighted_avg([(s[m], w) for s, w in zip(sc_list, weights)]) for m in metrics},
-            "n_screens": len(sc_list),
-            "pos": int(sum(s["pos"] for s in sc_list)),
-        }
-    return out
-
-
-def build_msk_paralog_clinical_pairs(
-    msk_dir: Path = Path("/home/abiome/projects/slp/data/evo/msk_impact"),
-    clin_path: Path = Path("/home/abiome/projects/slp/data/evo/_raw/cbio_msk_impact_50k_2026/data_clinical_patient.txt"),
-    min_exp: float = 1.5,
-) -> pl.DataFrame | None:
-    """Compute ancestry-stratified clinical paralog biallelic co-inactivation depletion from MSK-IMPACT 50K.
-
-    Controls for `(cancer_type, gene_panel, alteration_burden_bin)` via exact stratified
-    hypergeometric expectation and excludes cis-chromosomal pairs.
-    """
-    if not (msk_dir / "inact.npz").exists() or not clin_path.exists():
-        return None
-
-    units = pl.read_parquet(msk_dir / "units.parquet")
-    genes = pl.read_parquet(msk_dir / "genes.parquet")
-    X = sp.load_npz(msk_dir / "inact.npz").tocsr().astype(np.float64)
-    pat_anc: dict[str, str] = {}
-    with clin_path.open("r", encoding="utf-8") as fh:
-        lines = (ln for ln in fh if not ln.startswith("#"))
-        reader = csv.DictReader(lines, delimiter="\t")
-        for row in reader:
-            pid = str(row.get("PATIENT_ID") or "").strip()
-            al = str(row.get("ANCESTRY_LABEL") or "Unknown").strip()
-            if al in ("nonASJ-EUR", "ASJ-EUR"):
-                al = "EUR"
-            if pid:
-                pat_anc[pid] = al
-    anc_arr = np.array([pat_anc.get(str(p), "Unknown") for p in units["patient"].to_list()], dtype=object)
-
-    # Restrict strictly to trans-chromosomal paralog pairs (biologically calibrated on CRISPR SL: AUROC ~0.67)
-    g_names = genes["gene"].to_numpy()
-    g_chr = genes["chrom"].to_numpy()
-    g2i = {g: i for i, g in enumerate(g_names)}
-    para_df = pl.read_parquet(DATA_DIR / "features" / "paralog_ensembl.parquet").filter(pl.col("species") == "human")
-    para_idx: set[tuple[int, int]] = set()
-    for a, b in zip(para_df["gene_a"].to_list(), para_df["gene_b"].to_list()):
-        ia, ib = g2i.get(a), g2i.get(b)
-        if ia is not None and ib is not None and ia != ib and g_chr[ia] != g_chr[ib]:
-            para_idx.add((min(ia, ib), max(ia, ib)))
-    if not para_idx:
-        return None
-    pi_arr = np.array([p[0] for p in sorted(para_idx)], dtype=np.int32)
-    pj_arr = np.array([p[1] for p in sorted(para_idx)], dtype=np.int32)
-
-    strata_list = [
-        f"{c}|{p}|{b}"
-        for c, p, b in zip(units["cancer"].to_list(), units["panel"].to_list(), units["b_inact"].to_list())
-    ]
-    rows: list[dict[str, Any]] = []
-    for grp in ("EUR", "ADMIX_OTHER", "EAS", "AFR", "SAS"):
-        idx = np.flatnonzero(anc_arr == grp)
-        if len(idx) < 50:
+    ancestries: dict[str, dict[str, Any]] = {}
+    all_screens: dict[str, dict[str, Any]] = {}
+    for anc in LOAO_ANCESTRIES:
+        if anc not in fold_results:
             continue
-        sub_X = X[idx]
-        obs_mat = (sub_X.T @ sub_X).toarray()
-        obs = obs_mat[pi_arr, pj_arr]
-        exp = np.zeros(len(pi_arr), dtype=np.float64)
-        var = np.zeros(len(pi_arr), dtype=np.float64)
-        by_st: dict[str, list[int]] = {}
-        for local_i, orig_i in enumerate(idx):
-            by_st.setdefault(strata_list[int(orig_i)], []).append(local_i)
-        for r_list in by_st.values():
-            ns = len(r_list)
-            if ns < 2:
-                continue
-            c = np.asarray(sub_X[r_list].sum(axis=0)).ravel()
-            ca, cb = c[pi_arr], c[pj_arr]
-            exp += (ca * cb) / ns
-            var += (ca * (ns - ca) * cb * (ns - cb)) / (ns * ns * (ns - 1.0))
-        z = (obs - exp) / np.sqrt(np.maximum(var, 1e-9))
-        for k_i in range(len(pi_arr)):
-            if exp[k_i] >= min_exp:
-                a, b = str(g_names[pi_arr[k_i]]), str(g_names[pj_arr[k_i]])
-                if a > b:
-                    a, b = b, a
-                rows.append({
-                    "ancestry": grp,
-                    "gene_a": a,
-                    "gene_b": b,
-                    "n_patients": int(len(idx)),
-                    "obs": int(obs[k_i]),
-                    "exp": float(exp[k_i]),
-                    "z_inact": float(z[k_i]),
-                    "depleted": int(z[k_i] <= -1.5),
-                })
-    return pl.DataFrame(rows) if rows else None
+        fr = fold_results[anc]
+        if anc in fr.get("ancestries", {}):
+            ancestries[anc] = fr["ancestries"][anc]
+        all_screens.update(fr.get("screens", {}))
 
+    present = [a for a in LOAO_ANCESTRIES if a in ancestries]
+    headline: dict[str, float] = {}
+    for m in metrics:
+        vals = [ancestries[a][m] for a in present if np.isfinite(ancestries[a][m])]
+        headline[m] = float(np.mean(vals)) if vals else float("nan")
+    all_sc = list(all_screens.values())
+    all_w = [float(np.sqrt(s["pos"])) for s in all_sc]
+    pooled = {m: _weighted_avg([(s[m], w) for s, w in zip(all_sc, all_w)]) for m in metrics}
 
-def evaluate_msk_clinical_paralog(
-    pair_scores: dict[tuple[str, str], float],
-    msk_df: pl.DataFrame | None = None,
-) -> dict[str, dict[str, float]]:
-    """Evaluate predicted human SL scores against ancestry-stratified MSK-IMPACT clinical paralog depletion."""
-    if msk_df is None:
-        msk_df = build_msk_paralog_clinical_pairs()
-    if msk_df is None or msk_df.height == 0:
-        return {}
-    out: dict[str, dict[str, float]] = {}
-    for (anc,), grp in msk_df.group_by(["ancestry"], maintain_order=True):
-        ys, zs, scs = [], [], []
-        for a, b, dep, zv in zip(
-            grp["gene_a"].to_list(), grp["gene_b"].to_list(), grp["depleted"].to_list(), grp["z_inact"].to_list()
-        ):
-            k = (a, b) if a < b else (b, a)
-            if k in pair_scores and np.isfinite(pair_scores[k]):
-                ys.append(int(dep))
-                zs.append(float(-zv))
-                scs.append(float(pair_scores[k]))
-        if len(scs) < 10:
-            continue
-        ya, za, sa = np.asarray(ys), np.asarray(zs), np.asarray(scs)
-        auc = fast_auroc(ya, sa) if ya.sum() >= 3 and (len(ya) - ya.sum()) >= 5 else float("nan")
-        from scipy.stats import spearmanr
-        rho = float(spearmanr(sa, za).statistic)
-        out[str(anc)] = {
-            "n_pairs": len(scs),
-            "n_depleted": int(ya.sum()),
-            "depletion_auroc": auc,
-            "depletion_spearman": rho if np.isfinite(rho) else 0.0,
-        }
-    return out
+    return {
+        "split": "loao_3fold",
+        "headline": headline,
+        "pooled": pooled,
+        "ancestries": ancestries,
+        "n_screens": len(all_screens),
+        "screens": all_screens,
+    }

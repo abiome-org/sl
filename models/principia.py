@@ -19,10 +19,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from sl.ancestry import (
+    LOAO_FOLDS,
     build_loao_splits,
-    build_msk_paralog_clinical_pairs,
-    evaluate_loao,
-    evaluate_msk_clinical_paralog,
+    combine_loao_folds,
+    evaluate_loao_fold,
 )
 from sl.corpus import (
     MODE_KO,
@@ -1056,7 +1056,7 @@ def predict_sl_df(
 
 def _eval_subset(vp: np.ndarray, val_df: pl.DataFrame, val_split_name: str = "val") -> dict[str, float]:
     if val_split_name.startswith("loao_"):
-        return evaluate_loao(vp, split=val_split_name)["headline"]
+        return evaluate_loao_fold(vp, split=val_split_name)["headline"]
     full_val = load_split(val_split_name)
     if len(vp) == len(full_val):
         return evaluate(vp, split=val_split_name)["headline"]
@@ -1838,18 +1838,9 @@ def main() -> None:
         "trajectory": scaling_records,
     })
 
-    # Track 1: SLB 1 Strict CV3 + Clinical Multi-Ancestry MSK-IMPACT 50K Paralog Validation
+    # Track 1: SLB 1 Strict CV3
     if "cv3" in tracks:
         cv3_preds = []
-        msk_df = build_msk_paralog_clinical_pairs()
-        msk_pair_df: pl.DataFrame | None = None
-        msk_pf: dict[str, np.ndarray] | None = None
-        if msk_df is not None and msk_df.height > 0:
-            uniq_p = msk_df.select(["gene_a", "gene_b"]).unique().sort(["gene_a", "gene_b"])
-            msk_pair_df = uniq_p.with_columns([pl.lit("human").alias("species"), pl.lit("pan_cancer").alias("context")])
-            msk_pf = _precompute_split_pair_feats(uni, msk_pair_df, universal_only=False)
-        msk_preds_list = []
-
         for seed in range(args.seeds):
             print(f"\n--- Principia-{cfg.size.upper()} CV3 Seed {seed} ---")
             torch.manual_seed(seed)
@@ -1869,8 +1860,6 @@ def main() -> None:
                 assert asym < 1e-3, f"Symmetry violation: {asym}"
                 torch.save(m.state_dict(), RESULTS_DIR / f"principia_{cfg.size}_cv3.pt")
             cv3_preds.append(predict_sl_df(m, uni, X_u_gpu, X_s_gpu, te_df, test_pf, device, universal_only=False))
-            if msk_pair_df is not None and msk_pf is not None:
-                msk_preds_list.append(predict_sl_df(m, uni, X_u_gpu, X_s_gpu, msk_pair_df, msk_pf, device, universal_only=False))
             del m
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -1901,21 +1890,6 @@ def main() -> None:
         for sp, d in cv3_res["species"].items():
             print(f"  {sp:8s}  AUROC={d['auroc']:.4f}  MF={d['mf_auroc']:.4f}  NonPara={d['nonpara_auroc']:.4f}  Lift@1%={d['lift_1pct']:.2f}x")
         summary["cv3_test"] = cv3_res["headline"]
-
-        if msk_pair_df is not None and msk_preds_list:
-            msk_mean = np.mean(msk_preds_list, axis=0)
-            p_scores = {
-                (a, b): float(s)
-                for a, b, s in zip(msk_pair_df["gene_a"].to_list(), msk_pair_df["gene_b"].to_list(), msk_mean)
-            }
-            msk_res = evaluate_msk_clinical_paralog(p_scores, msk_df=msk_df)
-            summary["msk_clinical_paralog"] = msk_res
-            print(f"\n=== Principia-{cfg.size.upper()} MSK-IMPACT 50K Clinical Paralog Depletion by Ancestry ===")
-            for anc, d in sorted(msk_res.items()):
-                print(
-                    f"  {anc:12s} (n={d['n_pairs']:3d}, dep={d['n_depleted']:2d}): "
-                    f"AUROC={d['depletion_auroc']:.4f}  Spearman={d['depletion_spearman']:+.4f}"
-                )
 
     # Track 2: Cross-Species Zero-Shot Human (Frozen Pretrained World-Model Backbone)
     if "xspecies" in tracks:
@@ -1970,15 +1944,18 @@ def main() -> None:
         )
         summary["xspecies_test"] = xs_res["headline"]
 
-    # Track 3: Leave-One-Ancestry-Out (Strict CV3 x Ancestry-Disjoint Human Transfer)
+    # Track 3: 3-Fold Leave-One-Ancestry-Out (Strict CV3 x Ancestry-Disjoint Human Transfer)
     if "loao" in tracks:
         build_loao_splits(force=False)
-        loao_summary: dict[str, Any] = {}
-        for loao_track, tr_sp, va_sp, te_sp, n_st, bb_lr_lo, sp_wd_lo, base_seed in (
-            ("loao_eur_to_noneur", "loao_eur_train", "loao_eur_val", "loao_noneur_test", 700, 8e-5, 0.03, 200),
-            ("loao_eas_to_other", "loao_eas_train", "loao_eas_val", "loao_other_test", 400, 4e-5, 0.08, 300),
-        ):
-            print(f"\n=== Principia-{cfg.size.upper()} LOAO: {loao_track} ===")
+        fold_results: dict[str, Any] = {}
+        max_asym = 0.0
+        for fold_idx, (held_out, tr_sp, va_sp, te_sp) in enumerate(LOAO_FOLDS):
+            low_data = held_out == "EUR"
+            n_st = 450 if low_data else 700
+            bb_lr_lo = 4e-5 if low_data else 8e-5
+            sp_wd_lo = 0.08 if low_data else 0.03
+            base_seed = 200 + fold_idx * 100
+            print(f"\n=== Principia-{cfg.size.upper()} LOAO Fold (hold out {held_out}): {tr_sp} -> {te_sp} ===")
             l_tr = load_split(tr_sp)
             l_va = load_split(va_sp)
             l_te = load_split(te_sp)
@@ -1987,7 +1964,6 @@ def main() -> None:
             allowed_ctxs = set(l_tr["context"].unique().to_list())
 
             l_preds = []
-            asym_l = 0.0
             for seed in range(args.seeds):
                 torch.manual_seed(base_seed + seed)
                 ml = PrincipiaModel(cfg, uni.d_univ, uni.d_spec, uni.n_contexts, len(uni.pert_corpora), len(uni.viab_corpora)).to(device)
@@ -2005,7 +1981,8 @@ def main() -> None:
                 )
                 if seed == 0:
                     asym_l = verify_symmetry(ml, uni, X_u_gpu, X_s_gpu, l_te, device, universal_only=False)
-                    print(f"  [{loao_track} Symmetry] max |s(A,B)-s(B,A)| = {asym_l:.2e}")
+                    max_asym = max(max_asym, asym_l)
+                    print(f"  [LOAO-{held_out} Symmetry] max |s(A,B)-s(B,A)| = {asym_l:.2e}")
                     assert asym_l < 1e-3, f"Symmetry violation: {asym_l}"
                 l_preds.append(predict_sl_df(ml, uni, X_u_gpu, X_s_gpu, l_te, l_te_pf, device, universal_only=False))
                 del ml
@@ -2014,28 +1991,36 @@ def main() -> None:
 
             l_pred = np.mean(l_preds, axis=0)
             assert np.isfinite(l_pred).all() and l_pred.std() > 1e-6
-            l_res = evaluate_loao(l_pred, split=te_sp)
-            l_res["symmetry_max_diff"] = float(asym_l)
-            out_obj = {
-                "name": f"principia_{cfg.size}",
-                "track": loao_track,
-                "family": "Principia World Model",
-                "notes": f"Trained strictly on {tr_sp}, validated on {va_sp}, zero-shot tested on unseen-gene {te_sp}.",
-                **l_res,
-            }
-            (RESULTS_DIR / f"principia_{cfg.size}_{loao_track}.json").write_text(json.dumps(out_obj, indent=2))
-            lhl = l_res["headline"]
-            ancs_str = " | ".join(
-                f"{a}={d['auroc']:.4f}(MF={d['mf_auroc']:.4f},L1={d['lift_1pct']:.2f}x)"
-                for a, d in sorted(l_res["ancestries"].items())
-            )
+            fold_res = evaluate_loao_fold(l_pred, split=te_sp)
+            fold_results[held_out] = fold_res
+            a_d = fold_res["ancestries"][held_out]
             print(
-                f"=== Principia-{cfg.size.upper()} {loao_track.upper()} ===\n"
-                f"  MACRO  AUROC={lhl['auroc']:.4f}  MF={lhl['mf_auroc']:.4f}  NonPara={lhl['nonpara_auroc']:.4f}  "
-                f"Lift@1%={lhl['lift_1pct']:.2f}x | {ancs_str}"
+                f"  [LOAO Held-out {held_out}] AUROC={a_d['auroc']:.4f} MF={a_d['mf_auroc']:.4f} "
+                f"Lift@1%={a_d['lift_1pct']:.2f}x Spearman={a_d['spearman']:.4f}"
             )
-            loao_summary[loao_track] = {"headline": lhl, "ancestries": l_res["ancestries"]}
-        summary["loao_test"] = loao_summary
+
+        loao_res = combine_loao_folds(fold_results)
+        loao_res["symmetry_max_diff"] = float(max_asym)
+        save_result(
+            f"principia_{cfg.size}",
+            loao_res,
+            family="Principia World Model",
+            year="2026",
+            paper=f"Principia-{cfg.size.upper()} ({n_params/1e6:.1f}M params, ours)",
+            notes="3-fold CV3 x Ancestry-Disjoint LOAO (hold out AFR, EAS, EUR in turn).",
+            track="loao",
+        )
+        lhl = loao_res["headline"]
+        ancs_str = " | ".join(
+            f"{a}={d['auroc']:.4f}(MF={d['mf_auroc']:.4f})"
+            for a, d in sorted(loao_res["ancestries"].items())
+        )
+        print(
+            f"\n=== Principia-{cfg.size.upper()} 3-FOLD LOAO ===\n"
+            f"  MACRO  AUROC={lhl['auroc']:.4f}  MF={lhl['mf_auroc']:.4f}  "
+            f"Lift@1%={lhl['lift_1pct']:.2f}x  Spearman={lhl['spearman']:.4f} | {ancs_str}"
+        )
+        summary["loao_test"] = {"headline": lhl, "ancestries": loao_res["ancestries"]}
 
     summary_path.write_text(json.dumps(summary, indent=2))
 

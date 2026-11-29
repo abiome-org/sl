@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from sl.ancestry import build_loao_splits, evaluate_loao, infer_context_ancestry
+from sl.ancestry import LOAO_ANCESTRIES, LOAO_FOLDS, build_loao_splits, combine_loao_folds, evaluate_loao_fold, infer_context_ancestry
 from sl.data import load_families, load_split
 from sl.env import ActiveDiscoveryEnv, LatentEpistasisEnv
 from sl.eval import evaluate
@@ -79,21 +79,20 @@ def test_rl_environments() -> None:
 
 def test_loao_ancestry_disjointness() -> None:
     counts = build_loao_splits(force=False)
-    assert counts["pairs_loao_eur_train"] > 100_000
-    assert counts["pairs_loao_noneur_test"] > 9_000
-    assert counts["pairs_loao_eas_train"] > 10_000
+    assert counts["pairs_loao_no_afr_train"] > 100_000
+    assert counts["pairs_loao_no_eas_train"] > 100_000
+    assert counts["pairs_loao_no_eur_train"] > 15_000
 
     anc_df = infer_context_ancestry()
     ctx_map = dict(zip(anc_df["context"].to_list(), anc_df["ancestry"].to_list()))
 
-    for tr_name, va_name, te_name, tr_ancs, te_ancs in (
-        ("loao_eur_train", "loao_eur_val", "loao_noneur_test", {"EUR"}, {"EAS", "AFR"}),
-        ("loao_eas_train", "loao_eas_val", "loao_other_test", {"EAS"}, {"EUR", "AFR"}),
-    ):
+    oracle_folds = {}
+    for held_out, tr_name, va_name, te_name in LOAO_FOLDS:
+        expected_tr = set(LOAO_ANCESTRIES) - {held_out}
         tr, va, te = load_split(tr_name), load_split(va_name), load_split(te_name)
-        assert {ctx_map[c] for c in tr["context"].unique().to_list()} == tr_ancs
-        assert {ctx_map[c] for c in va["context"].unique().to_list()} == tr_ancs
-        assert {ctx_map[c] for c in te["context"].unique().to_list()} <= te_ancs
+        assert {ctx_map[c] for c in tr["context"].unique().to_list()} == expected_tr
+        assert {ctx_map[c] for c in va["context"].unique().to_list()} == expected_tr
+        assert {ctx_map[c] for c in te["context"].unique().to_list()} == {held_out}
         assert set(tr["context"].unique().to_list()).isdisjoint(set(te["context"].unique().to_list()))
 
         # Strict CV3 gene-family disjointness also holds simultaneously with ancestry disjointness
@@ -102,7 +101,12 @@ def test_loao_ancestry_disjointness() -> None:
         f_te = set(te["fam_a"].to_list()) | set(te["fam_b"].to_list())
         assert f_tr.isdisjoint(f_va) and f_tr.isdisjoint(f_te) and f_va.isdisjoint(f_te)
 
-        oracle = evaluate_loao(-te["score"].to_numpy(), split=te_name)
+        oracle = evaluate_loao_fold(-te["score"].to_numpy(), split=te_name)
         assert oracle["headline"]["auroc"] > 0.95
-        assert set(oracle["ancestries"].keys()) == te_ancs
+        assert set(oracle["ancestries"].keys()) == {held_out}
+        oracle_folds[held_out] = oracle
+
+    combined = combine_loao_folds(oracle_folds)
+    assert combined["headline"]["auroc"] > 0.95
+    assert set(combined["ancestries"].keys()) == set(LOAO_ANCESTRIES)
 

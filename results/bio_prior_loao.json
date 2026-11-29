@@ -1,24 +1,26 @@
 {
   "name": "bio_prior",
-  "track": "loao_eas_to_other",
+  "track": "loao",
   "family": "control",
+  "year": "\u2014",
+  "paper": "",
   "notes": "Paralog + PPI + GO Jaccard + ESM-C 6B cosine",
-  "split": "loao_other_test",
+  "split": "loao_3fold",
   "headline": {
-    "auroc": 0.6786323891297159,
-    "mf_auroc": 0.6756221925697106,
+    "auroc": 0.6749439559664107,
+    "mf_auroc": 0.6666056658997433,
     "nonpara_auroc": 0.5018268298173056,
-    "auprc": 0.21127776983461208,
-    "lift_1pct": 3.1474701399110367,
-    "spearman": 0.10036661566998631
+    "auprc": 0.21224560665463765,
+    "lift_1pct": 2.799405315966905,
+    "spearman": 0.10337737609011745
   },
   "pooled": {
-    "auroc": 0.6595499941357593,
-    "mf_auroc": 0.6552304255615921,
+    "auroc": 0.6608033339050804,
+    "mf_auroc": 0.654189587042501,
     "nonpara_auroc": 0.48962125527682765,
-    "auprc": 0.2357503585190282,
-    "lift_1pct": 4.455191643596539,
-    "spearman": 0.11203778679939712
+    "auprc": 0.23237839126323878,
+    "lift_1pct": 4.087508631122445,
+    "spearman": 0.1116252401834773
   },
   "ancestries": {
     "AFR": {
@@ -31,6 +33,16 @@
       "n_screens": 4,
       "pos": 50
     },
+    "EAS": {
+      "auroc": 0.6675670896398,
+      "mf_auroc": 0.6485726125598087,
+      "nonpara_auroc": NaN,
+      "auprc": 0.2141812802946888,
+      "lift_1pct": 2.1032756680786417,
+      "spearman": 0.10939889693037974,
+      "n_screens": 11,
+      "pos": 165
+    },
     "EUR": {
       "auroc": 0.6567862442416771,
       "mf_auroc": 0.652277036119298,
@@ -42,8 +54,173 @@
       "pos": 978
     }
   },
-  "n_screens": 54,
+  "n_screens": 65,
   "screens": {
+    "human:flister2025:RKO": {
+      "n": 1305,
+      "pos": 29,
+      "auroc": 0.7439466003675278,
+      "mf_auroc": 0.6329113924050633,
+      "nonpara_auroc": NaN,
+      "auprc": 0.061705412464374866,
+      "lift_1pct": 0.0,
+      "spearman": 0.04814972538909286,
+      "ancestry": "AFR"
+    },
+    "human:harle2025:NCI-H23|ACH-000900": {
+      "n": 49,
+      "pos": 5,
+      "auroc": 0.8863636363636364,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.7027472527472527,
+      "lift_1pct": 9.799999999999999,
+      "spearman": 0.3165306122448979,
+      "ancestry": "AFR"
+    },
+    "human:parrish2021:HeLa": {
+      "n": 195,
+      "pos": 8,
+      "auroc": 0.6818181818181818,
+      "mf_auroc": 0.7857142857142857,
+      "nonpara_auroc": NaN,
+      "auprc": 0.11965578055867344,
+      "lift_1pct": 0.0,
+      "spearman": 0.15343669585201247,
+      "ancestry": "AFR"
+    },
+    "human:shen2017:HELA": {
+      "n": 138,
+      "pos": 8,
+      "auroc": 0.4894230769230769,
+      "mf_auroc": 0.5,
+      "nonpara_auroc": 0.515495867768595,
+      "auprc": 0.0676100761929183,
+      "lift_1pct": 0.0,
+      "spearman": -0.08690400900479235,
+      "ancestry": "AFR"
+    },
+    "human:flister2025:HSC2": {
+      "n": 1393,
+      "pos": 23,
+      "auroc": 0.8080926689939701,
+      "mf_auroc": 0.6462093862815884,
+      "nonpara_auroc": NaN,
+      "auprc": 0.05943340039606649,
+      "lift_1pct": 0.0,
+      "spearman": 0.03692752013930268,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:LK2": {
+      "n": 1222,
+      "pos": 7,
+      "auroc": 0.7683715461493239,
+      "mf_auroc": 0.6666666666666666,
+      "nonpara_auroc": NaN,
+      "auprc": 0.02822729718166447,
+      "lift_1pct": 0.0,
+      "spearman": 7.338590534663965e-05,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:MKN74": {
+      "n": 1284,
+      "pos": 45,
+      "auroc": 0.6395300869877141,
+      "mf_auroc": 0.6123919308357348,
+      "nonpara_auroc": NaN,
+      "auprc": 0.058427048618334164,
+      "lift_1pct": 0.0,
+      "spearman": 0.048980657397646815,
+      "ancestry": "EAS"
+    },
+    "human:flister2025:SNU1": {
+      "n": 1285,
+      "pos": 41,
+      "auroc": 0.6732217081013254,
+      "mf_auroc": 0.5952755905511811,
+      "nonpara_auroc": NaN,
+      "auprc": 0.058266751505285104,
+      "lift_1pct": 0.0,
+      "spearman": 0.03246742979607209,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:EBC-1|ACH-000563": {
+      "n": 39,
+      "pos": 10,
+      "auroc": 0.9,
+      "mf_auroc": 0.9166666666666666,
+      "nonpara_auroc": NaN,
+      "auprc": 0.8625757575757576,
+      "lift_1pct": 3.9000000000000004,
+      "spearman": 0.5817813765182186,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:KP4|ACH-000265": {
+      "n": 39,
+      "pos": 8,
+      "auroc": 0.8064516129032258,
+      "mf_auroc": 1.0,
+      "nonpara_auroc": NaN,
+      "auprc": 0.6313305152979066,
+      "lift_1pct": 4.875,
+      "spearman": 0.3690283400809717,
+      "ancestry": "EAS"
+    },
+    "human:harle2025:LK-2|ACH-000769": {
+      "n": 40,
+      "pos": 9,
+      "auroc": 0.8602150537634409,
+      "mf_auroc": 0.8181818181818182,
+      "nonpara_auroc": NaN,
+      "auprc": 0.767032967032967,
+      "lift_1pct": 4.444444444444445,
+      "spearman": 0.3240150093808631,
+      "ancestry": "EAS"
+    },
+    "human:ito2021:GI-1": {
+      "n": 1126,
+      "pos": 5,
+      "auroc": 0.33773416592328276,
+      "mf_auroc": 0.37681159420289856,
+      "nonpara_auroc": NaN,
+      "auprc": 0.00669101377882961,
+      "lift_1pct": 0.0,
+      "spearman": -0.0865977768356551,
+      "ancestry": "EAS"
+    },
+    "human:ito2021:HSC-5": {
+      "n": 1091,
+      "pos": 7,
+      "auroc": 0.10911966262519768,
+      "mf_auroc": 0.1891891891891892,
+      "nonpara_auroc": NaN,
+      "auprc": 0.003956633522491168,
+      "lift_1pct": 0.0,
+      "spearman": -0.13691326878790616,
+      "ancestry": "EAS"
+    },
+    "human:najm2023:THP-1": {
+      "n": 663,
+      "pos": 5,
+      "auroc": 0.44346504559270516,
+      "mf_auroc": 0.3829787234042553,
+      "nonpara_auroc": NaN,
+      "auprc": 0.07266792308545714,
+      "lift_1pct": 18.942857142857143,
+      "spearman": 0.004116299787878941,
+      "ancestry": "EAS"
+    },
+    "human:parrish2021:PC-9": {
+      "n": 179,
+      "pos": 5,
+      "auroc": 0.7666666666666667,
+      "mf_auroc": 0.9230769230769231,
+      "nonpara_auroc": NaN,
+      "auprc": 0.09122764916243177,
+      "lift_1pct": 0.0,
+      "spearman": 0.10406544891511307,
+      "ancestry": "EAS"
+    },
     "human:burgold2025:HT-29": {
       "n": 1408,
       "pos": 6,
@@ -219,17 +396,6 @@
       "lift_1pct": 0.0,
       "spearman": 0.0912588411502485,
       "ancestry": "EUR"
-    },
-    "human:flister2025:RKO": {
-      "n": 1305,
-      "pos": 29,
-      "auroc": 0.7439466003675278,
-      "mf_auroc": 0.6329113924050633,
-      "nonpara_auroc": NaN,
-      "auprc": 0.061705412464374866,
-      "lift_1pct": 0.0,
-      "spearman": 0.04814972538909286,
-      "ancestry": "AFR"
     },
     "human:flister2025:SW1463": {
       "n": 1288,
@@ -418,17 +584,6 @@
       "spearman": 0.38218623481781383,
       "ancestry": "EUR"
     },
-    "human:harle2025:NCI-H23|ACH-000900": {
-      "n": 49,
-      "pos": 5,
-      "auroc": 0.8863636363636364,
-      "mf_auroc": 1.0,
-      "nonpara_auroc": NaN,
-      "auprc": 0.7027472527472527,
-      "lift_1pct": 9.799999999999999,
-      "spearman": 0.3165306122448979,
-      "ancestry": "AFR"
-    },
     "human:harle2025:SK-MEL-28|ACH-000615": {
       "n": 50,
       "pos": 7,
@@ -561,17 +716,6 @@
       "spearman": -4.641867836840504e-05,
       "ancestry": "EUR"
     },
-    "human:parrish2021:HeLa": {
-      "n": 195,
-      "pos": 8,
-      "auroc": 0.6818181818181818,
-      "mf_auroc": 0.7857142857142857,
-      "nonpara_auroc": NaN,
-      "auprc": 0.11965578055867344,
-      "lift_1pct": 0.0,
-      "spearman": 0.15343669585201247,
-      "ancestry": "AFR"
-    },
     "human:shen2017:A549": {
       "n": 135,
       "pos": 18,
@@ -582,17 +726,6 @@
       "lift_1pct": 0.0,
       "spearman": 0.023661106233538197,
       "ancestry": "EUR"
-    },
-    "human:shen2017:HELA": {
-      "n": 138,
-      "pos": 8,
-      "auroc": 0.4894230769230769,
-      "mf_auroc": 0.5,
-      "nonpara_auroc": 0.515495867768595,
-      "auprc": 0.0676100761929183,
-      "lift_1pct": 0.0,
-      "spearman": -0.08690400900479235,
-      "ancestry": "AFR"
     },
     "human:simpson2023:K562": {
       "n": 3211,
