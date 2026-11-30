@@ -34,6 +34,7 @@ EMBEDDING_REGISTRY: dict[str, tuple[str, str]] = {
     "expr_ts": ("expr_ts_svd.parquet", "svd"),
     "expr_scer_ymc": ("expr_scer_ymc_svd.parquet", "svd"),
     "expr_spom_cc": ("expr_spom_cellcycle_svd.parquet", "svd"),
+    "expr_spom_segregants": ("expr_spom_segregants_svd.parquet", "svd"),
     # 2025-2026 single-cell / virtual cell foundation models (human)
     "state_se600m": ("scfm_state_se600m_pert.parquet", "emb"),
     "tahoe_x1_3b": ("scfm_tahoe_x1_3b_pert.parquet", "emb"),
