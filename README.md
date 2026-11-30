@@ -10,19 +10,40 @@ This repository contains:
 
 ## Principia
 
-Principia is our line of world models designed to address the sparsity of combinatorial SL screens, especially in human cells and non-European backgrounds, whereas single-gene perturbation data is abundant. Principia pretrains a cell-state conditioned perturbation world model on `41` transcriptional and proteomic perturbation corpora (`106,000` training trajectories, `1.88B` readout entries, with all CV3 test gene families excluded), `14` sign-aligned viability datasets (`125.3M` measurements), `5` monotherapy pharmacology screens (`1.13M` training responses), and `5` compositional synergy/epistasis corpora (`328.8k` training pairs).
+Principia is our line of world models designed to address the sparsity of combinatorial SL screens, especially in human cells and non-European backgrounds, whereas single-gene perturbation, evolutionary, and functional genomics data are abundant. Principia pretrains a cell-state conditioned perturbation world model with zero SL labels and strict exclusion of all CV3 test gene families on:
+- `41` transcriptional and proteomic perturbation corpora (`106,000` training trajectories, `1.88B` readout entries) and `3` double-KO transcriptional epistasis corpora;
+- `24` sign-aligned viability datasets (`125.4M` measurements), `8` monotherapy pharmacology screens (`1.25M` training responses), and `7` compositional synergy corpora (`352.8k` training pairs);
+- `34` evolutionary and somatic tumor double-knockout selection cohorts (`7.04M` training pairs across `5,245` OrthoDB Eukaryota genomes, Y1000+ yeasts, fungi, TCGA PanCan, PCAWG WGS, and MSK-IMPACT);
+- `923` multi-species mutant phenotype ontology terms (`SGD`, `PomBase`, `WormBase`).
 
-Genes are encoded without IDs from sequence, structure, shared-Eukaryota evolutionary profiles, literature, and network features, modulated by per-cell-line dosage and somatic status. A cell is represented as `M = 16–48` continuous latent slots conditioned on basal cell state (`1,185` DepMap cell lines: expression, copy number, and damaging mutations) and updated over `K = 4–6` weight-tied equilibration steps with latent JEPA (natural somatic lesions, commutativity, idempotence) and VICReg regularization. To score a pair `(A, B)`, Principia rolls out `A`, `B`, and `A + B`, reads out non-additive state curvature (`||Z_AB - Z_A - Z_B + Z_0||`), viability energy, and predicted compensation alongside biological priors and single-gene perturbation profiles, fine-tunes with L2-SP anchoring and fitness-matched within-screen ranking (frozen backbone and per-species dynamical centering on cross-species), and finishes with GRPO in `LatentEpistasisEnv`.
+Genes are encoded without IDs from lossless full-resolution foundation models, sequence, structure, shared-Eukaryota evolutionary profiles, literature, and network features, modulated by per-cell-line dosage and somatic status. A cell is represented as `M = 16–48` continuous latent slots conditioned on basal cell state (`1,185` DepMap cell lines: expression, copy number, and damaging mutations) and updated over `K = 4–6` weight-tied equilibration steps with latent JEPA (natural somatic lesions, commutativity, idempotence) and displacement VICReg regularization. To score a pair `(A, B)`, Principia rolls out `A`, `B`, and `A + B`, extracts symmetric dynamical curvature (`||Z_AB - Z_A - Z_B + Z_0||`), viability energy, synergy, evolutionary double-KO depletion, and epistasis-attention slot pooling alongside lossless biological priors, fine-tunes with two-stage LP-FT (`L2-SP` layerwise decay + regularized species-FiLM head on CV3/LOAO; frozen world model + species-agnostic ResDCN head + pure-neural zero-SL biophysics anchor on cross-species), and finishes with screen-level verifiable GRPO in `LatentEpistasisEnv`.
 
-| Size | Params | Slots (`M`) | Width (`d`) | Layers (`L`) | Steps (`K`) |
-|---|---:|---:|---:|---:|---:|
-| `principia_xs` | 1.3M | 16 | 128 | 1 | 4 |
-| `principia_s` | 7.9M | 32 | 320 | 2 | 6 |
-| `principia_m` | 44.7M | 48 | 640 | 4 | 4 |
+| Size | Params | Slots (`M`) | Width (`d`) | Layers (`L`) | Steps (`K`) | Pretrain Readouts |
+|---|---:|---:|---:|---:|---:|---:|
+| `principia_xs` | 1.68M | 16 | 128 | 1 | 4 | 271.0B |
+| `principia_s` | 8.85M | 32 | 320 | 2 | 6 | 168.3B |
+| `principia_m` | 47.0M | 48 | 640 | 4 | 4 | 70.9B |
+
+### Principia Base Capabilities (`split == 2` held-out genes/pairs, zero SL labels)
+
+Evaluated directly from the pretrained world model (`--eval-base`) on strictly held-out test gene families without task-specific fine-tuning or SL supervision:
+
+| Benchmark (zero SL labels) | Metric | `principia_xs` | `principia_s` | `principia_m` |
+|---|---|---:|---:|---:|
+| Cross-species ortholog retrieval (*S. cer.* → *S. pombe*, zero ortholog labels) | Op AUROC (Top-10) | 0.943 (87.4%) | 0.969 (93.3%) | **0.982 (97.8%)** |
+| Cross-species ortholog retrieval (Human → *S. pombe* / *S. cer.*, zero labels) | Op AUROC | 0.852 / 0.854 | 0.909 / 0.874 | **0.937 / 0.891** |
+| Protein complex co-membership (Human / *S. cer.*, zero complex labels) | Op AUROC | 0.739 / 0.783 | **0.783 / 0.824** | 0.765 / 0.823 |
+| Unseen-gene essentiality (DepMap 26Q1 / *S. pombe* phenomics) | AUROC / ρ | 0.958 / 0.472 | **0.958** / 0.500 | 0.958 / **0.524** |
+| Unseen-target monotherapy pharmacology (GDSC2 / GDSC1 / PRISM) | Spearman ρ | 0.400 / 0.237 / 0.115 | **0.480** / 0.291 / 0.128 | 0.435 / **0.304 / 0.159** |
+| Unseen-gene perturbation (*S. pombe* proteome / LINCS CRISPR) | Cosine | **0.463** / 0.108 | 0.451 / **0.152** | 0.289 / 0.121 |
+| Unseen-gene mutant phenotypes (*S. cer.* / *S. pombe* / *C. elegans*) | Macro AUROC | 0.764 / 0.777 / 0.848 | **0.785** / 0.787 / 0.854 | 0.784 / **0.789 / 0.858** |
+| Unseen-pair evolutionary double-KO depletion (Fungi / Metazoa / MSK-IMPACT del2) | AUROC | 0.900 / 0.883 / 0.532 | **0.933** / 0.909 / 0.509 | 0.920 / **0.910 / 0.550** |
+| Conditional cancer dependency selectivity (120 unseen genes × 256 cell lines) | Frac ρ > 0 | 66.7% | 62.5% | **69.2%** |
+| Zero-SL prediction (pure-neural Human / bridged Human) | AUROC | 0.661 / 0.687 | **0.671 / 0.693** | 0.650 / 0.677 |
 
 ```bash
 python models/principia.py --build-cache-only
-python models/principia.py --size s --pretrain-minutes 45 --sl-steps 600 --seeds 2 --tracks cv3,xspecies,loao
+python models/principia.py --size m --pretrain-minutes 90 --eval-base --sl-steps 800 --seeds 3 --tracks cv3,xspecies,loao
 ```
 
 ## SLB
@@ -50,12 +71,12 @@ Metrics are computed per screen and weighted by $\sqrt{\text{positives}}$ within
 
 | # | Model | Family | Year | CV3 AUROC | Matched-Fit | Non-Paralog | Lift@1% | Spearman ρ | Human / Scer / Spom |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| 1 | `principia_m` | Principia World Model | 2026 | **0.703** | **0.655** | **0.677** | **9.08x** | 0.054 | 0.718 / 0.758 / **0.634** |
-| 2 | `principia_xs` | Principia World Model | 2026 | **0.699** | 0.646 | 0.674 | 8.36x | 0.054 | 0.715 / 0.750 / 0.633 |
-| 3 | `principia_s` | Principia World Model | 2026 | **0.696** | 0.649 | 0.676 | 8.42x | 0.053 | 0.712 / **0.761** / 0.616 |
-| 4 | `synleaf` | PoE-VAE + RGCN | 2026 | **0.692** | 0.642 | 0.671 | 7.77x | 0.053 | **0.719** / 0.732 / 0.624 |
+| 1 | `principia_m` | Principia World Model | 2026 | **0.728** | **0.676** | **0.703** | **10.81x** | 0.058 | **0.726** / **0.797** / **0.661** |
+| 2 | `principia_xs` | Principia World Model | 2026 | **0.720** | 0.666 | 0.695 | 9.77x | **0.060** | 0.722 / 0.785 / 0.654 |
+| 3 | `principia_s` | Principia World Model | 2026 | **0.712** | 0.674 | 0.694 | 9.81x | 0.051 | 0.704 / 0.783 / 0.651 |
+| 4 | `synleaf` | PoE-VAE + RGCN | 2026 | **0.692** | 0.642 | 0.671 | 7.77x | 0.053 | 0.719 / 0.732 / 0.624 |
 | 5 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2026 | **0.658** | 0.623 | 0.637 | 5.80x | 0.047 | 0.695 / 0.693 / 0.586 |
-| 6 | `kr4sl` | Heterogeneous KG Reasoning | 2024 | **0.653** | 0.618 | 0.640 | 7.59x | **0.057** | 0.701 / 0.680 / 0.577 |
+| 6 | `kr4sl` | Heterogeneous KG Reasoning | 2024 | **0.653** | 0.618 | 0.640 | 7.59x | 0.057 | 0.701 / 0.680 / 0.577 |
 | 7 | `slxgo` | GO Semantic + BioText | 2026 | **0.652** | 0.613 | 0.637 | 7.81x | 0.044 | 0.657 / 0.707 / 0.593 |
 | 8 | `mit4sl` | Multi-Omics Triplet Metric | 2025 | **0.646** | 0.608 | 0.630 | 6.08x | 0.048 | 0.657 / 0.712 / 0.570 |
 | 9 | `esm4sl_struct` | Protein Sequence + 3D Structure | 2026 | **0.641** | 0.600 | 0.613 | 4.32x | 0.027 | 0.650 / 0.700 / 0.574 |
@@ -75,10 +96,10 @@ Metrics are computed per screen and weighted by $\sqrt{\text{positives}}$ within
 
 | # | Model | Family | Year | Human AUROC | Matched-Fit | Non-Paralog | Lift@1% | Spearman ρ |
 |---|---|---|---|---:|---:|---:|---:|---:|
-| 1 | `synleaf` | PoE-VAE + RGCN | 2026 | **0.719** | 0.683 | 0.658 | 6.66x | 0.130 |
-| 2 | `principia_m` | Principia World Model | 2026 | **0.718** | **0.700** | 0.642 | **9.17x** | 0.135 |
-| 3 | `principia_xs` | Principia World Model | 2026 | **0.715** | 0.668 | 0.642 | 6.63x | 0.140 |
-| 4 | `principia_s` | Principia World Model | 2026 | **0.712** | 0.691 | 0.652 | 6.86x | 0.132 |
+| 1 | `principia_m` | Principia World Model | 2026 | **0.726** | 0.696 | 0.654 | **9.51x** | 0.131 |
+| 2 | `principia_xs` | Principia World Model | 2026 | **0.722** | 0.685 | 0.648 | 7.56x | 0.139 |
+| 3 | `synleaf` | PoE-VAE + RGCN | 2026 | **0.719** | 0.683 | 0.658 | 6.66x | 0.130 |
+| 4 | `principia_s` | Principia World Model | 2026 | **0.704** | **0.701** | 0.654 | 9.01x | 0.113 |
 | 5 | `kr4sl` | Heterogeneous KG Reasoning | 2024 | **0.701** | 0.694 | **0.663** | 6.67x | **0.147** |
 | 6 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2026 | **0.695** | 0.670 | 0.636 | 6.05x | 0.114 |
 | 7 | `cilantro_sl` | Perturbation + Conformal FM | 2026 | **0.684** | 0.672 | 0.661 | 4.72x | 0.087 |
@@ -98,15 +119,15 @@ Metrics are computed per screen and weighted by $\sqrt{\text{positives}}$ within
 
 | # | Model | Family | Year | Zero-Shot AUROC | Matched-Fit | Non-Paralog | Lift@1% | Spearman ρ |
 |---|---|---|---|---:|---:|---:|---:|---:|
-| 1 | `principia_xs` | Principia World Model | 2026 | **0.685** | 0.653 | 0.607 | 4.95x | 0.105 |
-| 2 | `principia_s` | Principia World Model | 2026 | **0.682** | 0.671 | 0.606 | **7.33x** | 0.112 |
-| 3 | `synleaf` | PoE-VAE + RGCN | 2026 | **0.675** | 0.654 | **0.629** | 2.91x | 0.093 |
-| 4 | `musl` | Tri-Branch CNN+GNN+MLP | 2026 | **0.668** | 0.645 | 0.592 | 4.13x | **0.130** |
-| 5 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2026 | **0.667** | 0.664 | 0.500 | 3.75x | 0.114 |
-| 6 | `kr4sl` | Heterogeneous KG Reasoning | 2024 | **0.666** | **0.692** | 0.546 | 6.34x | 0.128 |
-| 7 | `bio_prior` | control | — | **0.655** | 0.649 | 0.520 | 4.06x | 0.102 |
-| 8 | `slxgo` | GO Semantic + BioText | 2026 | **0.648** | 0.621 | 0.583 | 5.92x | 0.067 |
-| 9 | `principia_m` | Principia World Model | 2026 | **0.641** | 0.645 | 0.544 | 6.20x | 0.082 |
+| 1 | `principia_xs` | Principia World Model | 2026 | **0.692** | 0.660 | 0.572 | 6.10x | 0.121 |
+| 2 | `principia_m` | Principia World Model | 2026 | **0.685** | 0.676 | 0.608 | 6.08x | 0.124 |
+| 3 | `principia_s` | Principia World Model | 2026 | **0.685** | 0.690 | 0.584 | **6.42x** | 0.113 |
+| 4 | `synleaf` | PoE-VAE + RGCN | 2026 | **0.675** | 0.654 | **0.629** | 2.91x | 0.093 |
+| 5 | `musl` | Tri-Branch CNN+GNN+MLP | 2026 | **0.668** | 0.645 | 0.592 | 4.13x | **0.130** |
+| 6 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2026 | **0.667** | 0.664 | 0.500 | 3.75x | 0.114 |
+| 7 | `kr4sl` | Heterogeneous KG Reasoning | 2024 | **0.666** | **0.692** | 0.546 | 6.34x | 0.128 |
+| 8 | `bio_prior` | control | — | **0.655** | 0.649 | 0.520 | 4.06x | 0.102 |
+| 9 | `slxgo` | GO Semantic + BioText | 2026 | **0.648** | 0.621 | 0.583 | 5.92x | 0.067 |
 | 10 | `elisl` | Early-Late Tree Ensemble | 2025 | **0.636** | 0.640 | 0.491 | 4.16x | 0.078 |
 | 11 | `esm4sl_struct` | Protein Sequence + 3D Structure | 2026 | **0.619** | 0.606 | 0.477 | 2.31x | 0.079 |
 | 12 | `llm_evo_frontier` | LLM + DNA Genomic FM | 2026 | **0.614** | 0.565 | 0.572 | 2.38x | 0.063 |
@@ -119,10 +140,10 @@ Metrics are computed per screen and weighted by $\sqrt{\text{positives}}$ within
 
 | # | Model | Family | Year | LOAO Macro | Matched-Fit | Lift@1% | Spearman ρ | AFR / EAS / EUR |
 |---|---|---|---|---:|---:|---:|---:|---|
-| 1 | `principia_xs` | Principia World Model | 2026 | **0.735** | 0.724 | 6.48x | **0.140** | **0.797** / 0.705 / 0.704 |
-| 2 | `principia_m` | Principia World Model | 2026 | **0.732** | 0.716 | **11.22x** | 0.131 | 0.754 / 0.726 / **0.716** |
-| 3 | `principia_s` | Principia World Model | 2026 | **0.722** | 0.717 | 7.99x | 0.131 | 0.773 / 0.697 / 0.696 |
-| 4 | `kr4sl` | Heterogeneous KG Reasoning | 2024 | **0.718** | **0.735** | 6.95x | 0.118 | 0.789 / 0.710 / 0.655 |
+| 1 | `principia_m` | Principia World Model | 2026 | **0.737** | **0.762** | **13.92x** | **0.141** | **0.795** / 0.713 / 0.702 |
+| 2 | `principia_xs` | Principia World Model | 2026 | **0.730** | 0.742 | 10.55x | 0.134 | 0.760 / 0.728 / **0.703** |
+| 3 | `principia_s` | Principia World Model | 2026 | **0.722** | 0.729 | 12.12x | 0.126 | 0.770 / 0.696 / 0.701 |
+| 4 | `kr4sl` | Heterogeneous KG Reasoning | 2024 | **0.718** | 0.735 | 6.95x | 0.118 | 0.789 / 0.710 / 0.655 |
 | 5 | `elisl` | Early-Late Tree Ensemble | 2025 | **0.700** | 0.705 | 6.84x | 0.107 | 0.773 / 0.658 / 0.669 |
 | 6 | `x0_basal_expr` | control (0 SL labels) | — | **0.696** | 0.684 | 2.87x | 0.130 | 0.765 / 0.688 / 0.635 |
 | 7 | `synleaf` | PoE-VAE + RGCN | 2026 | **0.687** | 0.666 | 7.83x | 0.068 | 0.740 / 0.714 / 0.608 |

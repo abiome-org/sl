@@ -1,0 +1,239 @@
+{
+  "unseen_gene_perturbation": {
+    "replogle2022_k562_gwps": {
+      "n_test_genes": 512,
+      "r2": 0.0037,
+      "mean_cos": 0.0578
+    },
+    "lincs_xpr_gene": {
+      "n_test_genes": 512,
+      "r2": 0.0128,
+      "mean_cos": 0.1523
+    },
+    "kemmeren2014_deleteome": {
+      "n_test_genes": 360,
+      "r2": 0.0335,
+      "mean_cos": 0.0879
+    },
+    "oeztuerk2022_pombe_proteome": {
+      "n_test_genes": 512,
+      "r2": 0.1823,
+      "mean_cos": 0.4506
+    }
+  },
+  "unseen_gene_essentiality": {
+    "depmap_26q1": {
+      "n_test_genes": 4692,
+      "spearman": 0.5441,
+      "essential_auroc": 0.9583
+    },
+    "yeastphenome_haphom": {
+      "n_test_genes": 1126,
+      "spearman": 0.2664,
+      "essential_auroc": NaN
+    },
+    "rodriguezlopez2023_phenomics": {
+      "n_test_genes": 640,
+      "spearman": 0.5001,
+      "essential_auroc": NaN
+    }
+  },
+  "unseen_target_monotherapy": {
+    "prism_primary_19q4": {
+      "n_test_rows": 8192,
+      "spearman": 0.1279
+    },
+    "gdsc1": {
+      "n_test_rows": 8192,
+      "spearman": 0.2907
+    },
+    "gdsc2": {
+      "n_test_rows": 8192,
+      "spearman": 0.4802
+    },
+    "drugcomb_mono": {
+      "n_test_rows": 8192,
+      "spearman": 0.2221
+    }
+  },
+  "unseen_pair_double_ko_epistasis": {
+    "norman2019": {
+      "n_test_pairs": 89,
+      "epi_vec_cos": 0.026,
+      "epi_mag_spearman": -0.2167
+    },
+    "wessels2023": {
+      "n_test_pairs": 75,
+      "epi_vec_cos": 0.1542,
+      "epi_mag_spearman": -0.3742
+    },
+    "adamson2016": {
+      "n_test_pairs": 9,
+      "epi_vec_cos": -0.032,
+      "epi_mag_spearman": 0.5667
+    },
+    "holstege_doubles": {
+      "n_test_pairs": 30,
+      "epi_vec_cos": 0.0895,
+      "epi_mag_spearman": 0.4572
+    }
+  },
+  "unseen_gene_mutant_phenotypes": {
+    "scer": {
+      "n_test_genes": 1530,
+      "n_terms_eval": 143,
+      "macro_auroc": 0.7847
+    },
+    "spom": {
+      "n_test_genes": 705,
+      "n_terms_eval": 245,
+      "macro_auroc": 0.7865
+    },
+    "cele": {
+      "n_test_genes": 225,
+      "n_terms_eval": 139,
+      "macro_auroc": 0.8543
+    }
+  },
+  "unseen_pair_evolutionary_knockout": {
+    "tcga_pancan:pairs_inact": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.5159,
+      "z_spearman": 0.0201
+    },
+    "tcga_pancan:pairs_del2": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.5027,
+      "z_spearman": 0.0044
+    },
+    "tcga_pancan:pairs_loss1": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.5299,
+      "z_spearman": 0.0682
+    },
+    "pcawg_wgs:pairs_inact": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.4898,
+      "z_spearman": -0.0215
+    },
+    "msk_impact:pairs_del2": {
+      "n_test_pairs": 1412,
+      "dep_auroc": 0.5085,
+      "z_spearman": 0.0191
+    },
+    "loss_human_odb_eukaryota:pairs_loss": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.8665,
+      "z_spearman": 0.6373
+    },
+    "loss_human_odb_metazoa:pairs_loss": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.9089,
+      "z_spearman": 0.6889
+    },
+    "loss_human_odb_vertebrata:pairs_loss": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.8489,
+      "z_spearman": 0.6079
+    },
+    "y1000_scer_loss:pairs_loss": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.5949,
+      "z_spearman": 0.1357
+    },
+    "loss_scer_odb_fungi:pairs_loss": {
+      "n_test_pairs": 4096,
+      "dep_auroc": 0.9333,
+      "z_spearman": 0.7385
+    },
+    "fungi_spom_loss:pairs_loss": {
+      "n_test_pairs": 3960,
+      "dep_auroc": 0.6653,
+      "z_spearman": 0.2861
+    }
+  },
+  "zero_sl_pure_neural": {
+    "headline": {
+      "auroc": 0.6539,
+      "mf_auroc": 0.6339,
+      "nonpara_auroc": 0.6213,
+      "auprc": 0.0898,
+      "lift_1pct": 4.7687,
+      "spearman": 0.0405
+    },
+    "human": {
+      "auroc": 0.6711,
+      "mf_auroc": 0.6863,
+      "nonpara_auroc": 0.5779,
+      "auprc": 0.1967,
+      "lift_1pct": 5.5271,
+      "spearman": 0.0943
+    }
+  },
+  "zero_sl_bridged": {
+    "headline": {
+      "auroc": 0.6626,
+      "mf_auroc": 0.6388,
+      "nonpara_auroc": 0.6199,
+      "auprc": 0.1075,
+      "lift_1pct": 5.9003,
+      "spearman": 0.0487
+    },
+    "human": {
+      "auroc": 0.6925,
+      "mf_auroc": 0.6867,
+      "nonpara_auroc": 0.5697,
+      "auprc": 0.2352,
+      "lift_1pct": 6.3806,
+      "spearman": 0.118
+    }
+  },
+  "emergent_protein_complexes": {
+    "human": {
+      "n_pos_pairs": 2897,
+      "op_cos_auroc": 0.7825,
+      "state_delta_cos_auroc": 0.7042
+    },
+    "scer": {
+      "n_pos_pairs": 600,
+      "op_cos_auroc": 0.8243,
+      "state_delta_cos_auroc": 0.7852
+    }
+  },
+  "emergent_cross_species_orthologs": {
+    "human_to_scer": {
+      "n_test_ortholog_pairs": 317,
+      "n_src_genes": 246,
+      "n_tgt_genes": 196,
+      "op_auroc": 0.8742,
+      "op_top10_recall": 0.7846,
+      "state_delta_auroc": 0.7219,
+      "state_delta_top10_recall": 0.5163
+    },
+    "human_to_spom": {
+      "n_test_ortholog_pairs": 172,
+      "n_src_genes": 138,
+      "n_tgt_genes": 105,
+      "op_auroc": 0.9087,
+      "op_top10_recall": 0.7681,
+      "state_delta_auroc": 0.6884,
+      "state_delta_top10_recall": 0.5145
+    },
+    "scer_to_spom": {
+      "n_test_ortholog_pairs": 172,
+      "n_src_genes": 135,
+      "n_tgt_genes": 119,
+      "op_auroc": 0.9687,
+      "op_top10_recall": 0.9333,
+      "state_delta_auroc": 0.9457,
+      "state_delta_top10_recall": 0.8815
+    }
+  },
+  "emergent_conditional_cancer_dependency": {
+    "n_selective_test_genes": 120,
+    "n_cell_lines": 256,
+    "mean_within_gene_spearman": 0.0335,
+    "median_within_gene_spearman": 0.0425,
+    "frac_positive_spearman": 0.625
+  }
+}

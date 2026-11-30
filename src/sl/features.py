@@ -21,6 +21,8 @@ EMBEDDING_REGISTRY: dict[str, tuple[str, str]] = {
     "evo2_1b_tx": ("dna_evo2_1b_tx.parquet", "mean"),
     "evo2_1b_tss": ("dna_evo2_1b_tss.parquet", "mean"),
     "generator_tx": ("dna_generator_euk_tx.parquet", "mean"),
+    "generator_tss": ("dna_generator_euk_tss.parquet", "mean"),
+    "nt2_500m_tx": ("dna_nt2_500m_tx.parquet", "mean"),
     "qwen3_4b": ("text_qwen3_4b_masked_v3.parquet", "emb"),
     "qwen3_4b_256": ("text_qwen3_4b_masked_v3.parquet", "emb256"),
     "harrier_0p6b": ("text_harrier_0p6b_masked_v3.parquet", "emb"),
@@ -29,13 +31,25 @@ EMBEDDING_REGISTRY: dict[str, tuple[str, str]] = {
     "go_svd": ("go_svd_clean.parquet", "svd"),
     "domain_svd": ("domain_svd.parquet", "svd"),
     "ppi_emb": ("ppi_phys_emb_v3.parquet", "n2v"),
+    "ppi_spec": ("ppi_phys_emb_v3.parquet", "spectral"),
     "string_emb": ("string_safe_emb_v3.parquet", "n2v"),
+    "string_spec": ("string_safe_emb_v3.parquet", "spectral"),
     "expr_gtex": ("expr_gtex_svd.parquet", "svd"),
     "expr_ts": ("expr_ts_svd.parquet", "svd"),
+    "expr_hsap_dev": ("expr_hsap_dev_svd.parquet", "svd"),
+    "expr_hpa_celltype": ("expr_hpa_celltype_svd.parquet", "svd"),
+    "expr_fantom": ("expr_fantom_svd.parquet", "svd"),
     "expr_scer_ymc": ("expr_scer_ymc_svd.parquet", "svd"),
+    "expr_scer_isolates": ("expr_scer_isolates_svd.parquet", "svd"),
+    "expr_scer_chemostat": ("expr_scer_chemostat_svd.parquet", "svd"),
+    "expr_scer_meiosis": ("expr_scer_meiosis_svd.parquet", "svd"),
     "expr_spom_cc": ("expr_spom_cellcycle_svd.parquet", "svd"),
     "expr_spom_segregants": ("expr_spom_segregants_svd.parquet", "svd"),
-    # 2025-2026 single-cell / virtual cell foundation models (human)
+    "expr_cele_modencode": ("expr_cele_modencode_svd.parquet", "svd"),
+    "expr_dmel_fca": ("expr_dmel_fca_full_svd.parquet", "svd"),
+    "expr_mmus_tissue": ("expr_mmus_tissue_svd.parquet", "svd"),
+    "expr_bsub_growth": ("expr_bsub_growth_svd.parquet", "svd"),
+    # Single-cell / virtual cell foundation models
     "state_se600m": ("scfm_state_se600m_pert.parquet", "emb"),
     "tahoe_x1_3b": ("scfm_tahoe_x1_3b_pert.parquet", "emb"),
     "tahoe_x1_1b": ("scfm_tahoe_x1_1b_pert.parquet", "emb"),
@@ -43,7 +57,16 @@ EMBEDDING_REGISTRY: dict[str, tuple[str, str]] = {
     "geneformer_v2": ("scfm_geneformer_v2_316m.parquet", "emb"),
     "scgpt": ("scfm_scgpt_pan_cancer.parquet", "emb"),
     "transcriptformer": ("scfm_transcriptformer_exemplar.parquet", "emb"),
+    "transcriptformer_ood": ("scfm_transcriptformer_exemplar_ood.parquet", "emb"),
+    "transcriptformer_metazoa": ("scfm_transcriptformer_metazoa.parquet", "emb"),
+    "transcriptformer_metazoa_ood": ("scfm_transcriptformer_metazoa_ood_pert.parquet", "emb"),
+    "transcriptformer_metazoa_scer": ("scfm_transcriptformer_metazoa_scer_pert.parquet", "emb"),
+    "transcriptformer_sapiens": ("scfm_transcriptformer_sapiens.parquet", "emb"),
+    "scconcept_multi": ("scfm_scconcept_multi_pert.parquet", "emb"),
+    "genecompass": ("scfm_genecompass_pert.parquet", "emb"),
+    "nicheformer": ("scfm_nicheformer.parquet", "emb"),
     "uce": ("scfm_uce.parquet", "emb"),
+    "scyeast_g2v": ("scfm_scyeast_gene2vec_pert.parquet", "emb"),
 }
 
 
@@ -111,17 +134,28 @@ def load_gene_embeddings(
 
 
 def load_gene_sets(species: str, kind: str = "go") -> dict[str, set[str]]:
-    """Load sparse term sets per gene (`go`, `complexes`, `reactome`, `kegg`, `interpro`, `pfam`)."""
+    """Load sparse clean term sets per gene (`go`, `go_prop`, `complexes`, `reactome`, `kegg`, `loc`, etc.)."""
     ensure_data_links()
     mapping = {
         "go": "go_clean.parquet",
+        "go_prop": "go_prop_clean.parquet",
         "complexes": "complexes.parquet",
         "reactome": "reactome.parquet",
         "kegg": "kegg.parquet",
+        "wikipathways": "wikipathways.parquet",
         "interpro": "interpro.parquet",
         "pfam": "pfam.parquet",
+        "loc": "loc_clean.parquet",
+        "loc_hpa": "loc_hpa.parquet",
+        "loc_scer_gfp": "loc_scer_gfp.parquet",
+        "uniprot_kw": "uniprot_kw.parquet",
+        "ec": "ec.parquet",
+        "rhea": "rhea.parquet",
+        "ortho_groups": "ortho_groups.parquet",
     }
     p = DATA_DIR / "features" / mapping[kind]
+    if not p.exists():
+        return {}
     df = pl.scan_parquet(p).filter(pl.col("species") == species).select(["gene_id", "term"]).collect()
     sets: dict[str, set[str]] = {}
     for g, t in zip(df["gene_id"].to_list(), df["term"].to_list()):
