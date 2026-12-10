@@ -1,0 +1,92 @@
+{
+  "name": "esm4sl_struct",
+  "track": "xkingdom",
+  "uses_text_fm": false,
+  "family": "PLM + 3D Structure + Omics",
+  "year": "2025",
+  "paper": "ESM4SL (Yang et al., 2025) + Struct2SL",
+  "notes": "Graph-free PLM + 3D structure (ESM-C 6B, SaProt-1B, AlphaFold geometry, homology) fused via cross-attention with cancer cell-line multi-omics and signed epistasis loss.",
+  "split": "xkingdom_test",
+  "headline": {
+    "sl_score": 0.42821900870063484,
+    "pathway": 0.4340425531914894,
+    "polarity": 0.4223954642097803,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.5319424628337913,
+    "mf_auroc": 0.5319424628337913,
+    "auprc": 0.008574043570234766,
+    "lift_1pct": 2.4155531215772177,
+    "spearman": 0.008918019176910381,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.42821900870063484,
+      "pathway": 0.4340425531914894,
+      "quad_acc": 0.4340425531914894,
+      "anchor_auroc": 0.5165640648818919,
+      "polarity": 0.4223954642097803,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.5319424628337913,
+      "mf_auroc": 0.5319424628337913,
+      "auprc": 0.008574043570234766,
+      "lift_1pct": 2.4155531215772177,
+      "spearman": 0.008918019176910381,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 83,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 11027,
+      "pos": 83,
+      "pathway": 0.4340425531914894,
+      "quad_acc": 0.4340425531914894,
+      "anchor_auroc": 0.5165640648818919,
+      "n_quads": 235,
+      "n_anchors": 75,
+      "path_pos": 80,
+      "polarity": 0.4223954642097803,
+      "pol_pos": 17,
+      "paralog": null,
+      "para_pos": 3,
+      "auroc": 0.5319424628337913,
+      "mf_auroc": 0.5319424628337913,
+      "auprc": 0.008574043570234766,
+      "lift_1pct": 2.4155531215772177,
+      "spearman": 0.008918019176910381
+    }
+  }
+}

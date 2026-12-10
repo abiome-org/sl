@@ -1,0 +1,14 @@
+[workspace]
+exclude = ["__pycache__/", "*.pyc", ".venv/", ".cache/", ".rocm-site/", "runs/", ".pytest_cache/", ".ruff_cache/"]
+shared = ["data", ".venv"]
+max_file_mb = 50
+max_total_mb = 500
+
+[resources.cpu]
+slots = 96
+env = { PYTHONPATH = "src", OMP_NUM_THREADS = "8" }
+
+[resources.gpu]
+slots = [
+  { env = { CUDA_VISIBLE_DEVICES = "0", HIP_VISIBLE_DEVICES = "", ROCR_VISIBLE_DEVICES = "", PYTHONPATH = "src", OMP_NUM_THREADS = "8", PYTORCH_CUDA_ALLOC_CONF = "expandable_segments:True" } },
+]

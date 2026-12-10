@@ -1,8 +1,12 @@
-"""Genetically inferred human cell-line ancestry and 3-fold Leave-One-Ancestry-Out (LOAO) SLB splits.
+"""Genetically inferred human cell-line ancestry and 3-fold Leave-One-Ancestry-Out (LOAO) splits.
 
 Ancestry proportions come from SNP-array ADMIXTURE estimates across 1,393 CCLE/COSMIC cell lines:
   Dutil et al. (2019), "An Interactive Resource to Probe Genetic Diversity and Estimated Ancestry
   in Cancer Cell Lines", Cancer Research 79(7):1263-1273 (PMC6445736).
+
+The LOAO track holds out one genetic ancestry at a time on double-CRISPR screens only. Small-molecule
+drug-combination outcomes are deliberately excluded: they add a CRISPR-to-pharmacology shift that
+cannot be separated from the ancestry shift.
 """
 
 from __future__ import annotations
@@ -16,15 +20,21 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from sl.data import DATA_DIR, SLB_DIR, ensure_data_links, load_split
-from sl.eval import _eval_screen, _weighted_avg
+from sl.data import (
+    DATA_DIR,
+    SLB_DIR,
+    ensure_data_links,
+    load_split,
+)
+from sl.eval import axis_summary, evaluate_df
 
 ECLA_PATH = Path(__file__).resolve().parent / "ancestry_ecla.csv.gz"
 SUPERPOPS = ("EUR", "EAS", "AFR", "SAS", "AMR")
 LOAO_ANCESTRIES = ("AFR", "EAS", "EUR")
+# Axes that every LOAO fold can score, used for cross-ancestry gap reporting.
+LOAO_MATCHED_AXES = ("polarity", "paralog")
 DOMINANT_THRESHOLD = 0.50
 
-# Documented Cellosaurus origins for well-characterized lines absent from ECLA
 _KNOWN_NON_ECLA_ANCESTRY: dict[str, str] = {
     "HSC5": "EAS",  # Japanese squamous cell carcinoma (JCRB1016)
     "PC9": "EAS",   # Japanese lung adenocarcinoma (ECACC 90071810)
@@ -109,7 +119,7 @@ def _load_depmap_rrids() -> dict[str, str]:
 
 
 def infer_context_ancestry(contexts: list[str] | None = None) -> pl.DataFrame:
-    """Return genetically inferred ancestry table for SLB human cell-line contexts."""
+    """Return genetically inferred ancestry table for human cell-line contexts."""
     if contexts is None:
         ctx_set: set[str] = set()
         for sp_name in ("train", "val", "test"):
@@ -145,35 +155,62 @@ def infer_context_ancestry(contexts: list[str] | None = None) -> pl.DataFrame:
     return pl.DataFrame(rows)
 
 
-def build_loao_splits(force: bool = False) -> dict[str, int]:
-    """Build 3-fold CV3 x Ancestry-Disjoint Leave-One-Ancestry-Out (LOAO) human splits.
+def _canonical_context_map(frames: list[pl.DataFrame]) -> dict[str, str]:
+    """Collapse context spellings that differ only by case or punctuation onto one cell-line ID.
 
-    Each fold holds out one ancestry group (`AFR`, `EAS`, or `EUR`) for testing on unseen
-    gene families, while training and validating strictly on the remaining two ancestries.
+    Some screens store the same line as `HeLa` and others as `HELA`; left alone, one cell line becomes
+    two half-sized screens that each fail the per-screen positive thresholds. The canonical spelling is
+    the most frequent one, ties broken alphabetically so the choice is deterministic.
     """
+    counts: dict[str, dict[str, int]] = {}
+    for df in frames:
+        for ctx, n in df.group_by("context").agg(pl.len().alias("n")).iter_rows():
+            counts.setdefault(_norm_key(ctx), {}).setdefault(ctx, 0)
+            counts[_norm_key(ctx)][ctx] += int(n)
+    return {
+        ctx: max(spellings.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        for spellings in counts.values()
+        for ctx in spellings
+    }
+
+
+def build_loao_splits(force: bool = False) -> dict[str, int]:
+    """Build 3-fold orthogroup-disjoint x ancestry-disjoint Leave-One-Ancestry-Out human splits."""
     ensure_data_links()
     out_names = [f"pairs_{name}.parquet" for _, tr, va, te in LOAO_FOLDS for name in (tr, va, te)]
     if not force and all((SLB_DIR / fn).exists() for fn in out_names):
         return {Path(fn).stem: pl.scan_parquet(SLB_DIR / fn).select(pl.len()).collect().item() for fn in out_names}
 
-    anc_df = infer_context_ancestry()
-    anc_df.write_parquet(SLB_DIR / "human_context_ancestry.parquet")
-    ctx_map = dict(zip(anc_df["context"].to_list(), anc_df["ancestry"].to_list()))
+    sample_df = load_split("test", species="human")
+    cols = sample_df.columns
 
-    def _subset(split_name: str, allowed: set[str]) -> pl.DataFrame:
-        df = load_split(split_name, species="human")
-        keep = [ctx_map.get(c, "Unmapped") in allowed for c in df["context"].to_list()]
-        return df.filter(pl.Series(keep)).drop("row_id").with_row_index("row_id")
+    h_tr = load_split("train", species="human")
+    h_va = load_split("val", species="human")
+    h_te = load_split("test", species="human")
+    ctx_map = _canonical_context_map([h_tr, h_va, h_te])
+
+    ctx_set: set[str] = set()
+    for df in (h_tr, h_va, h_te):
+        ctx_set.update(df["context"].unique().to_list())
+
+    anc_df = infer_context_ancestry(sorted({ctx_map.get(c, c) for c in ctx_set}))
+    anc_df.write_parquet(SLB_DIR / "human_context_ancestry.parquet")
+    anc_map = dict(zip(anc_df["context"].to_list(), anc_df["ancestry"].to_list()))
+
+    def _subset(df: pl.DataFrame, allowed: set[str]) -> pl.DataFrame:
+        df = df.with_columns(pl.col("context").replace(ctx_map))
+        keep = [anc_map.get(c, "Unmapped") in allowed for c in df["context"].to_list()]
+        return df.filter(pl.Series(keep))
 
     counts: dict[str, int] = {}
     for held_out, tr_name, va_name, te_name in LOAO_FOLDS:
         train_ancs = set(LOAO_ANCESTRIES) - {held_out}
-        for split_key, src_split, allowed in (
-            (tr_name, "train", train_ancs),
-            (va_name, "val", train_ancs),
-            (te_name, "test", {held_out}),
+        for split_key, src_df, allowed in (
+            (tr_name, h_tr, train_ancs),
+            (va_name, h_va, train_ancs),
+            (te_name, h_te, {held_out}),
         ):
-            sdf = _subset(src_split, allowed)
+            sdf = _subset(src_df, allowed).drop("row_id").with_row_index("row_id").select(cols)
             sdf.write_parquet(SLB_DIR / f"pairs_{split_key}.parquet")
             counts[f"pairs_{split_key}"] = len(sdf)
     return counts
@@ -183,81 +220,52 @@ def evaluate_loao_fold(
     preds: pl.DataFrame | np.ndarray,
     split: str,
 ) -> dict[str, Any]:
-    """Score predictions on one LOAO split (single held-out ancestry or train/val fold)."""
+    """Score predictions on one LOAO split using the 4-axis shortcut-resistant scorer."""
     build_loao_splits(force=False)
     df = load_split(split)
     anc_path = SLB_DIR / "human_context_ancestry.parquet"
     anc_df = pl.read_parquet(anc_path) if anc_path.exists() else infer_context_ancestry()
     ctx_map = dict(zip(anc_df["context"].to_list(), anc_df["ancestry"].to_list()))
 
-    if isinstance(preds, np.ndarray):
-        if len(preds) != len(df):
-            raise ValueError(f"Expected {len(df)} predictions, got {len(preds)}")
-        pred_arr = np.asarray(preds, dtype=np.float64)
+    res = evaluate_df(df, preds, split_name=split)
+    present_ancs = sorted({ctx_map.get(c, "Unmapped") for c in df["context"].unique().to_list()} & set(LOAO_ANCESTRIES))
+    if len(present_ancs) == 1:
+        anc = present_ancs[0]
+        h = res["species"].get("human", res["headline"])
+        anc_summary = {anc: dict(h)}
     else:
-        joined = df.select("row_id").join(
-            preds.select(["row_id", pl.col("pred").cast(pl.Float64)]),
-            on="row_id",
-            how="left",
-        )
-        pred_arr = joined["pred"].to_numpy()
-        med = float(np.nanmedian(pred_arr)) if np.isfinite(pred_arr).any() else 0.0
-        pred_arr = np.nan_to_num(pred_arr, nan=med, posinf=1e6, neginf=-1e6)
-    pred_arr = np.nan_to_num(pred_arr, nan=0.0, posinf=1e6, neginf=-1e6)
+        anc_summary = {}
+        if isinstance(preds, np.ndarray):
+            p_arr = np.asarray(preds, dtype=np.float64)
+        else:
+            p_arr = df.select("row_id").join(preds.select(["row_id", pl.col("pred").cast(pl.Float64)]), on="row_id", how="left")["pred"].to_numpy()
+        for anc in present_ancs:
+            m = np.array([ctx_map.get(c, "Unmapped") == anc for c in df["context"].to_list()], dtype=bool)
+            if m.sum() == 0:
+                continue
+            sub_df = df.filter(pl.Series(m)).drop("row_id").with_row_index("row_id")
+            sub_r = evaluate_df(sub_df, p_arr[m], split_name=f"{split}_{anc}")
+            anc_summary[anc] = dict(sub_r["species"].get("human", sub_r["headline"]))
 
-    y_all = df["label"].to_numpy().astype(np.int8)
-    epi_all = df["score"].to_numpy().astype(np.float64)
-    fa_all = df["fit_a"].to_numpy().astype(np.float64)
-    fb_all = df["fit_b"].to_numpy().astype(np.float64)
-    para_all = df["is_paralog"].to_numpy().astype(bool)
-
-    df_idx = df.select(["species", "source", "context"]).with_row_index("idx")
-    screens: dict[str, dict[str, float]] = {}
-    by_anc: dict[str, list[dict[str, float]]] = {}
-
-    for (sp_name, src, ctx), grp in df_idx.group_by(["species", "source", "context"], maintain_order=True):
-        idx = grp["idx"].to_numpy()
-        res = _eval_screen(
-            y_all[idx], pred_arr[idx], epi_all[idx], fa_all[idx], fb_all[idx], para_all[idx]
-        )
-        if res is not None:
-            anc = ctx_map.get(ctx, "Unmapped")
-            res["ancestry"] = anc
-            screens[f"{sp_name}:{src}:{ctx}"] = res
-            by_anc.setdefault(anc, []).append(res)
-
-    anc_summary: dict[str, dict[str, float]] = {}
-    metrics = ("auroc", "mf_auroc", "nonpara_auroc", "auprc", "lift_1pct", "spearman")
-    for anc, sc_list in sorted(by_anc.items()):
-        weights = [float(np.sqrt(s["pos"])) for s in sc_list]
-        anc_summary[anc] = {
-            **{m: _weighted_avg([(s[m], w) for s, w in zip(sc_list, weights)]) for m in metrics},
-            "n_screens": len(sc_list),
-            "pos": int(sum(s["pos"] for s in sc_list)),
-        }
-
-    present_ancs = sorted(anc_summary.keys())
-    headline: dict[str, float] = {}
+    metrics = ("sl_score", "pathway", "polarity", "context", "paralog", "auroc", "mf_auroc", "auprc", "lift_1pct", "spearman")
+    headline: dict[str, Any] = {}
     for m in metrics:
-        vals = [anc_summary[a][m] for a in present_ancs if np.isfinite(anc_summary[a][m])]
+        vals = [anc_summary[a][m] for a in sorted(anc_summary) if np.isfinite(anc_summary[a].get(m, float("nan")))]
         headline[m] = float(np.mean(vals)) if vals else float("nan")
-    all_sc = list(screens.values())
-    all_w = [float(np.sqrt(s["pos"])) for s in all_sc]
-    pooled = {m: _weighted_avg([(s[m], w) for s, w in zip(all_sc, all_w)]) for m in metrics}
+    headline.update(axis_summary(headline))
 
     return {
         "split": split,
         "headline": headline,
-        "pooled": pooled,
         "ancestries": anc_summary,
-        "n_screens": len(screens),
-        "screens": screens,
+        "n_screens": res["n_screens"],
+        "screens": res["screens"],
     }
 
 
 def combine_loao_folds(fold_results: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate the 3 held-out ancestry folds (`AFR`, `EAS`, `EUR`) into one LOAO summary."""
-    metrics = ("auroc", "mf_auroc", "nonpara_auroc", "auprc", "lift_1pct", "spearman")
+    """Aggregate the 3 held-out ancestry folds (AFR, EAS, EUR) into one LOAO summary."""
+    metrics = ("sl_score", "pathway", "polarity", "context", "paralog", "auroc", "mf_auroc", "auprc", "lift_1pct", "spearman")
     ancestries: dict[str, dict[str, Any]] = {}
     all_screens: dict[str, dict[str, Any]] = {}
     for anc in LOAO_ANCESTRIES:
@@ -269,19 +277,31 @@ def combine_loao_folds(fold_results: dict[str, dict[str, Any]]) -> dict[str, Any
         all_screens.update(fr.get("screens", {}))
 
     present = [a for a in LOAO_ANCESTRIES if a in ancestries]
-    headline: dict[str, float] = {}
+    headline: dict[str, Any] = {}
     for m in metrics:
-        vals = [ancestries[a][m] for a in present if np.isfinite(ancestries[a][m])]
+        vals = [ancestries[a][m] for a in present if np.isfinite(ancestries[a].get(m, float("nan")))]
         headline[m] = float(np.mean(vals)) if vals else float("nan")
-    all_sc = list(all_screens.values())
-    all_w = [float(np.sqrt(s["pos"])) for s in all_sc]
-    pooled = {m: _weighted_avg([(s[m], w) for s, w in zip(all_sc, all_w)]) for m in metrics}
+    headline.update(axis_summary(headline))
+
+    # Pathway needs non-paralog SL depth and Context needs multi-context studies, neither of which the
+    # AFR/EAS folds carry, so cross-ancestry gaps are reported on the axes every fold shares.
+    def _matched(anc: str) -> float:
+        vals = [
+            ancestries[anc][k] for k in LOAO_MATCHED_AXES if np.isfinite(ancestries[anc].get(k, float("nan")))
+        ]
+        return float(np.mean(vals)) if vals else float("nan")
+
+    gaps: dict[str, float] = {}
+    if "EUR" in ancestries:
+        for anc in ("AFR", "EAS"):
+            if anc in ancestries:
+                gaps[f"{anc}-EUR"] = _matched(anc) - _matched("EUR")
 
     return {
         "split": "loao_3fold",
         "headline": headline,
-        "pooled": pooled,
         "ancestries": ancestries,
+        "matched_axis_gaps": gaps,
         "n_screens": len(all_screens),
         "screens": all_screens,
     }

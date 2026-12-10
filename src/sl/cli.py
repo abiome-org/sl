@@ -1,8 +1,9 @@
-"""Minimal CLI for SLB 1."""
+"""CLI for building, evaluating, and inspecting the Synthetic Lethality Benchmark."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 
@@ -10,21 +11,144 @@ import numpy as np
 import polars as pl
 
 from sl.ancestry import build_loao_splits
-from sl.data import build_benchmark
+from sl.data import DATA_DIR, SLB_DIR, SLB_VERSION, build_benchmark, load_families, load_split
 from sl.env import ActiveDiscoveryEnv, LatentEpistasisEnv
-from sl.eval import evaluate, format_leaderboard, save_result
+from sl.eval import _fmt_num, evaluate, format_leaderboard, load_results, sanitize_json, save_result
+
+GIANT_ORTHOGROUP_GENES = 150
+
+
+def _audit() -> None:
+    """Read-only verification of buffering ratios, active axes, and orthogroup split boundaries."""
+    print(f"SLB v{SLB_VERSION} audit (read-only)\n")
+
+    pairs = pl.concat([
+        load_split(sp).select(["species", "source", "mechanism", "context", "gi_class"])
+        for sp in ("train", "val", "test")
+    ])
+    per_src = (
+        pairs.group_by(["species", "source"])
+        .agg([
+            (pl.col("gi_class") == 1).sum().alias("sl"),
+            (pl.col("gi_class") == -1).sum().alias("buf"),
+        ])
+        .with_columns(pl.when(pl.col("sl") > 0).then(pl.col("buf") / pl.col("sl")).otherwise(None).alias("ratio"))
+        .sort("ratio", descending=True, nulls_last=True)
+    )
+    print("== Buffering per source (all splits) ==")
+    print("| Species | Source | SL | Buf | Buf/SL |")
+    print("|---|---|---:|---:|---:|")
+    for r in per_src.head(10).iter_rows(named=True):
+        ratio = "n/a" if r["ratio"] is None else f"{r['ratio']:.2f}x"
+        print(f"| {r['species']} | `{r['source']}` | {r['sl']:,} | {r['buf']:,} | {ratio} |")
+    worst = per_src["ratio"].max()
+    print(
+        f"\nWorst Buf/SL ratio {worst:.2f}x | total SL {int(per_src['sl'].sum()):,} "
+        f"| total Buf {int(per_src['buf'].sum()):,}"
+    )
+
+    zero_sl = (
+        pairs.group_by(["species", "source", "mechanism"])
+        .agg([
+            (pl.col("gi_class") == 1).sum().alias("sl"),
+            (pl.col("gi_class") == -1).sum().alias("buf"),
+        ])
+        .filter((pl.col("sl") == 0) & (pl.col("buf") > 0))
+    )
+    print(f"\nScreens with 0 SL but >0 buffering: {zero_sl.height}")
+    for r in zero_sl.iter_rows(named=True):
+        print(f"| {r['species']} | `{r['source']}` | {r['mechanism']} | Buf {r['buf']:,} |")
+
+    print("\n== Active axes per track (saved results; n/a = file saved before v1.1) ==")
+    for trk in ("main", "human", "xspecies", "xmech", "xkingdom", "loao"):
+        rows = load_results(trk)
+        if not rows:
+            continue
+        counts: dict[str, int] = {}
+        for r in rows:
+            key = (r.get("headline") or {}).get("n_active_axes") or "n/a"
+            counts[key] = counts.get(key, 0) + 1
+        detail = ", ".join(f"{k} x{v}" for k, v in sorted(counts.items()))
+        print(f"{trk:9s} {len(rows):3d} models | {detail}")
+
+    fam = load_families()
+    fam_sha = hashlib.sha256((SLB_DIR / "families.parquet").read_bytes()).hexdigest()
+    print(
+        f"\nfamilies.parquet sha256 {fam_sha} | {len(fam):,} genes | "
+        f"{fam['orthogroup'].n_unique():,} orthogroups"
+    )
+    giant = (
+        fam.group_by("orthogroup")
+        .agg([
+            pl.len().alias("genes"),
+            pl.col("split").n_unique().alias("n_splits"),
+            pl.col("split").first().alias("split"),
+        ])
+        .filter(pl.col("genes") > GIANT_ORTHOGROUP_GENES)
+        .sort("genes", descending=True)
+    )
+    giant_ogs = set(giant["orthogroup"].to_list())
+    tr = load_split("train")
+    giant_rows = int(
+        tr.select(((pl.col("og_a").is_in(giant_ogs)) | (pl.col("og_b").is_in(giant_ogs))).sum()).item()
+    )
+    n_genes = len(fam)
+    print(f"\n== Superfamilies (orthogroup > {GIANT_ORTHOGROUP_GENES} genes) ==")
+    print("| Orthogroup | Genes | Distinct splits | Split |")
+    print("|---|---:|---:|---|")
+    for r in giant.iter_rows(named=True):
+        print(f"| `{r['orthogroup']}` | {r['genes']:,} | {r['n_splits']} | {r['split']} |")
+    print(
+        f"\n{len(giant)} pinned superfamilies | {int(giant['genes'].sum()):,} genes "
+        f"({100 * giant['genes'].sum() / n_genes:.2f}% of {n_genes:,}) "
+        f"| {giant_rows:,} train pairs ({100 * giant_rows / len(tr):.2f}% of {len(tr):,})"
+    )
+
+    pd_path = DATA_DIR / "features" / "paralog_diamond.parquet"
+    if pd_path.exists():
+        fam_h = fam.filter(pl.col("species") == "human").select(["species", "gene", "split"])
+        edges = (
+            pl.read_parquet(pd_path, columns=["species", "gene_a", "gene_b", "pident", "cov_a", "cov_b", "ident_global"])
+            .filter(pl.col("species") == "human")
+            .join(fam_h.rename({"gene": "gene_a", "split": "split_a"}), on=["species", "gene_a"], how="inner")
+            .join(fam_h.rename({"gene": "gene_b", "split": "split_b"}), on=["species", "gene_b"], how="inner")
+            .with_columns(pl.min_horizontal("cov_a", "cov_b").alias("min_cov"))
+        )
+        crossing = edges.filter(
+            (pl.col("split_a") != pl.col("split_b")) & pl.col("split_a").is_in(["train", "test"]) & pl.col("split_b").is_in(["train", "test"])
+        )
+        rules = {
+            "pident >= 0.50": pl.col("pident") >= 0.50,
+            "pident >= 0.50 & min cov >= 0.50": (pl.col("pident") >= 0.50) & (pl.col("min_cov") >= 0.50),
+            "ident_global >= 0.30 & min cov >= 0.50": (pl.col("ident_global") >= 0.30) & (pl.col("min_cov") >= 0.50),
+            "ident_global >= 0.50": pl.col("ident_global") >= 0.50,
+        }
+        print("\n== paralog_diamond human edges between train and test genes ==")
+        print(f"{crossing.height:,} diamond edge rows connect one train and one test gene\n")
+        print("| Rule | Edges | Test genes |")
+        print("|---|---:|---:|")
+        for label, cond in rules.items():
+            sub = crossing.filter(cond)
+            n_genes_test = sub.select(
+                pl.when(pl.col("split_a") == "test").then(pl.col("gene_a")).otherwise(pl.col("gene_b")).alias("g")
+            ).n_unique()
+            print(f"| {label} | {sub.height:,} | {n_genes_test:,} |")
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog="slb", description="SLB 1: Strict CV3 Synthetic Lethality Benchmark & RL Env")
+    p = argparse.ArgumentParser(prog="slb", description="Synthetic Lethality Benchmark & RL Environments")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pb = sub.add_parser("build", help="Build SLB 1 CV3, cross-species, and LOAO benchmark splits")
+    pb = sub.add_parser("build", help="Build orthogroup-disjoint main, cross-species, cross-mechanism, cross-kingdom, and LOAO splits")
     pb.add_argument("--force", action="store_true")
 
     pe = sub.add_parser("eval", help="Evaluate a predictions parquet")
     pe.add_argument("preds", help="Parquet with columns row_id, pred (higher = more lethal)")
-    pe.add_argument("--split", default="test", choices=["val", "test", "xspecies_test"])
+    pe.add_argument(
+        "--split",
+        default="test",
+        choices=["val", "test", "xspecies_test", "xmech_test", "xkingdom_test"],
+    )
     pe.add_argument("--name", default=None, help="If set, save result to results/<name>_<track>.json")
     pe.add_argument("--family", default="literature")
     pe.add_argument("--year", default="")
@@ -33,7 +157,13 @@ def main() -> None:
     pe.add_argument("--boot", type=int, default=0)
 
     plb = sub.add_parser("leaderboard", help="Print Markdown leaderboard")
-    plb.add_argument("--track", default="cv3", choices=["cv3", "human", "xspecies", "loao"])
+    plb.add_argument(
+        "--track",
+        default="main",
+        choices=["main", "human", "xspecies", "xmech", "xkingdom", "loao"],
+    )
+
+    sub.add_parser("audit", help="Read-only check of buffering ratios, active axes, and orthogroup split boundaries")
 
     sub.add_parser("env-check", help="Benchmark RL environment speed & sanity")
 
@@ -43,9 +173,9 @@ def main() -> None:
         counts = build_benchmark(force=args.force)
         counts.update(build_loao_splits(force=args.force))
         dt = time.perf_counter() - t0
-        print(f"Built SLB 1 in {dt:.1f}s:")
+        print(f"Built benchmark splits in {dt:.1f}s:")
         for k, v in counts.items():
-            print(f"  {k:24s}: {v:>10,d}")
+            print(f"  {k:28s}: {v:>10,d}")
     elif args.cmd == "eval":
         t0 = time.perf_counter()
         preds = pl.read_parquet(args.preds)
@@ -54,18 +184,32 @@ def main() -> None:
         hl = res["headline"]
         print(f"Evaluated in {dt*1000:.0f} ms | split={args.split} | screens={res['n_screens']}")
         print(
-            f"  HEADLINE  AUROC={hl['auroc']:.4f}  MF-AUROC={hl['mf_auroc']:.4f}  "
-            f"NonPara={hl['nonpara_auroc']:.4f}  Lift@1%={hl['lift_1pct']:.2f}x  "
-            f"Spearman={hl['spearman']:.4f}"
+            f"  HEADLINE  SL-Score={_fmt_num(hl['sl_score'], '.4f')}  Pathway={_fmt_num(hl['pathway'], '.4f')}  "
+            f"Polarity={_fmt_num(hl['polarity'], '.4f')}  Context={_fmt_num(hl['context'], '.4f')}  "
+            f"Paralog={_fmt_num(hl['paralog'], '.4f')}  RawAUROC={_fmt_num(hl['auroc'], '.4f')}"
         )
+        if "sl_score_ci95" in hl or "auroc_ci95" in hl:
+            ci_parts = []
+            if "sl_score_ci95" in hl:
+                lo, hi = hl["sl_score_ci95"]
+                ci_parts.append(f"SL-Score=[{_fmt_num(lo, '.4f')}, {_fmt_num(hi, '.4f')}]")
+            if "auroc_ci95" in hl:
+                lo, hi = hl["auroc_ci95"]
+                ci_parts.append(f"RawAUROC=[{_fmt_num(lo, '.4f')}, {_fmt_num(hi, '.4f')}]")
+            print(f"  95% CI    {'  '.join(ci_parts)}")
         for sp, d in res["species"].items():
             print(
-                f"  {sp:8s}  AUROC={d['auroc']:.4f}  MF-AUROC={d['mf_auroc']:.4f}  "
-                f"NonPara={d['nonpara_auroc']:.4f}  Lift@1%={d['lift_1pct']:.2f}x  "
-                f"Spearman={d['spearman']:.4f}  (pos={d['pos']:,d}, screens={d['n_screens']})"
+                f"  {sp:8s}  SL-Score={_fmt_num(d['sl_score'], '.4f')}  Pathway={_fmt_num(d['pathway'], '.4f')}  "
+                f"Polarity={_fmt_num(d['polarity'], '.4f')}  Context={_fmt_num(d['context'], '.4f')}  "
+                f"Paralog={_fmt_num(d['paralog'], '.4f')}  (studies={d['n_studies']}, pos={d['pos']:,d})"
             )
         if args.name:
-            track = "xspecies" if args.split == "xspecies_test" else "cv3"
+            track_map = {
+                "xspecies_test": "xspecies",
+                "xmech_test": "xmech",
+                "xkingdom_test": "xkingdom",
+            }
+            track = track_map.get(args.split, "main")
             out = save_result(
                 args.name,
                 res,
@@ -78,6 +222,8 @@ def main() -> None:
             print(f"Saved -> {out}")
     elif args.cmd == "leaderboard":
         print(format_leaderboard(args.track))
+    elif args.cmd == "audit":
+        _audit()
     elif args.cmd == "env-check":
         env = LatentEpistasisEnv(split="train", pool_size=64, seed=0)
         rng = np.random.default_rng(0)
@@ -89,7 +235,10 @@ def main() -> None:
             _, _, _, info = env.step(scores)
         dt = time.perf_counter() - t0
         eps = n_batches * 64 / dt
-        print(f"LatentEpistasisEnv: {env.num_pools:,d} pools | {eps:,.0f} episodes/s | random={json.dumps(info)}")
+        print(
+            f"LatentEpistasisEnv: {env.num_pools:,d} pools | {eps:,.0f} episodes/s | "
+            f"random={json.dumps(sanitize_json(info), allow_nan=False)}"
+        )
 
         aenv = ActiveDiscoveryEnv(split="train", species="human", pool_size=64, budget=10, seed=0)
         obs = aenv.reset()

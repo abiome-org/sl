@@ -1,5 +1,6 @@
 .venv
 .venv/
+.cache/
 .rocm-site/
 __pycache__/
 *.pyc
@@ -8,9 +9,10 @@ __pycache__/
 .ruff_cache/
 data
 data/
-results/*.parquet
-results/*.pt
-results/*.npz
+runs/
+*.pt
+*.parquet
+*.npz
 *.egg-info/
 dist/
 build/

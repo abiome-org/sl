@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Iterable
 
 import numpy as np
 import polars as pl
+from scipy import sparse
 
-from sl.data import DATA_DIR, ensure_data_links
+from sl.data import DATA_DIR, ensure_data_links, load_families
 
 # Curated map of clean precomputed gene embeddings on disk -> (filename, vector_col)
 EMBEDDING_REGISTRY: dict[str, tuple[str, str]] = {
@@ -67,6 +69,11 @@ EMBEDDING_REGISTRY: dict[str, tuple[str, str]] = {
     "nicheformer": ("scfm_nicheformer.parquet", "emb"),
     "uce": ("scfm_uce.parquet", "emb"),
     "scyeast_g2v": ("scfm_scyeast_gene2vec_pert.parquet", "emb"),
+    # Frontier virtual-cell text/KG/perturbation FM (out-of-protocol reference)
+    "cellgemma_gene": ("cellgemma_e4b_tokens.parquet", "gene"),
+    "cellgemma_plus": ("cellgemma_e4b_tokens.parquet", "plus"),
+    "cellgemma_minus": ("cellgemma_e4b_tokens.parquet", "minus"),
+    "cellgemma_ple": ("cellgemma_e4b_tokens.parquet", "ple"),
 }
 
 
@@ -93,12 +100,31 @@ def load_gene_embeddings(
     views: Iterable[str],
     genes: list[str] | None = None,
     pca_dim: int | None = None,
+    fit_genes: Iterable[str] | None = None,
 ) -> tuple[list[str], dict[str, np.ndarray]]:
-    """Load unit-normalized embedding matrices aligned to `genes` for one species."""
+    """Load unit-normalized embedding matrices aligned to `genes` for one species.
+
+    When `pca_dim` is set, `TruncatedSVD` is fit strictly on `fit_genes` (or split-0 / `"train"`
+    orthogroup genes from `load_families()` for `species` when `fit_genes is None`), falling back
+    to all rows only if families are unavailable or fewer than `pca_dim + 1` fit genes exist.
+    """
     ensure_data_links()
     feat_dir = DATA_DIR / "features"
     raw_loaded: dict[str, tuple[dict[str, int], np.ndarray]] = {}
     all_genes: set[str] = set()
+
+    fit_gene_set: set[str] | None = None
+    if pca_dim is not None:
+        if fit_genes is not None:
+            fit_gene_set = set(fit_genes)
+        else:
+            try:
+                fam = load_families()
+                fit_gene_set = set(
+                    fam.filter((pl.col("species") == species) & (pl.col("split") == "train"))["gene"].to_list()
+                )
+            except FileNotFoundError:
+                fit_gene_set = None
 
     for name in views:
         if name not in EMBEDDING_REGISTRY:
@@ -114,7 +140,10 @@ def load_gene_embeddings(
         if pca_dim is not None and mat.shape[1] > pca_dim and mat.shape[0] > pca_dim:
             from sklearn.decomposition import TruncatedSVD
 
-            mat = TruncatedSVD(n_components=pca_dim, random_state=0).fit_transform(mat).astype(np.float32)
+            fit_idx = [i for i, g in enumerate(g_list) if g in fit_gene_set] if fit_gene_set else []
+            fit_mat = mat[fit_idx] if len(fit_idx) >= pca_dim + 1 else mat
+            svd = TruncatedSVD(n_components=pca_dim, random_state=0).fit(fit_mat)
+            mat = svd.transform(mat).astype(np.float32)
             mat /= np.maximum(np.linalg.norm(mat, axis=1, keepdims=True), 1e-8)
         raw_loaded[name] = ({g: i for i, g in enumerate(g_list)}, mat)
         all_genes.update(g_list)
@@ -230,3 +259,343 @@ def load_perturb_matrices(
             "dir": dp,
         }
     return loaded
+
+
+class HumanCellContext:
+    """Leak-free human cancer cell-line multi-omics context (basal expression, CN, somatic mutations).
+
+    Standardization and cell-state SVD projections are fitted strictly on non-holdout (`train`)
+    orthogroup genes so test/val orthogroup genes never leak into global statistics.
+    """
+
+    PAIR_DIM = 14
+    STATE_DIM = 64
+
+    def __init__(
+        self,
+        ex_z: np.ndarray,
+        ex_pan: np.ndarray,
+        ex_g2i: dict[str, int],
+        cn_z: np.ndarray,
+        cn_pan: np.ndarray,
+        cn_g2i: dict[str, int],
+        inact: sparse.csr_matrix | None,
+        mut: sparse.csr_matrix | None,
+        som_g2i: dict[str, int],
+        cell_state: np.ndarray,
+        alias_to_row: dict[str, int],
+    ) -> None:
+        self.ex_z = ex_z
+        self.ex_pan = ex_pan
+        self.ex_g2i = ex_g2i
+        self.cn_z = cn_z
+        self.cn_pan = cn_pan
+        self.cn_g2i = cn_g2i
+        self.inact = inact
+        self.mut = mut
+        self.som_g2i = som_g2i
+        self.cell_state = cell_state  # (n_cells + 1, STATE_DIM), row 0 = pan-cancer zero
+        self.alias_to_row = alias_to_row
+        self._ctx_cache: dict[str, int] = {}
+
+    def resolve_rows(self, contexts: Iterable[str]) -> np.ndarray:
+        """Map context strings to cell-bank row indices (0 = unmapped/pan-cancer, 1..N = cell line)."""
+        out = np.zeros(len(contexts) if hasattr(contexts, "__len__") else 0, dtype=np.int32)
+        ctx_list = list(contexts)
+        if len(out) != len(ctx_list):
+            out = np.zeros(len(ctx_list), dtype=np.int32)
+        for i, c in enumerate(ctx_list):
+            if c not in self._ctx_cache:
+                ci = 0
+                if isinstance(c, str) and "|ACH-" in c:
+                    ci = self.alias_to_row.get(c.split("|")[1].strip(), 0)
+                if ci == 0 and isinstance(c, str):
+                    k = re.sub(r"[^A-Z0-9]", "", c.split("|")[0].upper())
+                    ci = self.alias_to_row.get(k, 0)
+                    if ci == 0 and k.startswith("NCI") and len(k) > 4:
+                        ci = self.alias_to_row.get(k[3:], 0)
+                self._ctx_cache[c] = ci
+            out[i] = self._ctx_cache[c]
+        return out
+
+    def extract_pair_features(
+        self,
+        contexts: list[str],
+        genes_a: list[str],
+        genes_b: list[str],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return strictly symmetric `(N, 14)` pair cell-omics scalars and `(N, 64)` cell-state vectors.
+
+        Pair scalars:
+          0: min(expr_z), 1: mean(expr_z), 2: |expr_z_a - expr_z_b|, 3: expr_z_a * expr_z_b,
+          4: min(expr_delta_vs_pan), 5: mean(expr_delta_vs_pan),
+          6: min(cn_z), 7: mean(cn_z), 8: |cn_z_a - cn_z_b|,
+          9: max(inact), 10: inact_a + inact_b, 11: max(mut), 12: mut_a + mut_b, 13: has_cell.
+        """
+        n = len(genes_a)
+        feats = np.zeros((n, self.PAIR_DIM), dtype=np.float32)
+        c_rows = self.resolve_rows(contexts)
+        has_c = c_rows > 0
+        feats[:, 13] = has_c.astype(np.float32)
+        x0_rows = c_rows - 1
+
+        # Expression (cell-specific z + cell-vs-pan-cancer deviation for context switching!)
+        ea_i = np.array([self.ex_g2i.get(g, -1) for g in genes_a], dtype=np.int32)
+        eb_i = np.array([self.ex_g2i.get(g, -1) for g in genes_b], dtype=np.int32)
+        ve = (ea_i >= 0) & (eb_i >= 0)
+        if ve.any():
+            vi = np.flatnonzero(ve)
+            vai, vbi = ea_i[vi], eb_i[vi]
+            pa, pb = self.ex_pan[vai], self.ex_pan[vbi]
+            va, vb = pa.copy(), pb.copy()
+            hc = x0_rows[vi] >= 0
+            if hc.any():
+                hi = np.flatnonzero(hc)
+                cr = x0_rows[vi[hi]]
+                ca = self.ex_z[cr, vai[hi]]
+                cb = self.ex_z[cr, vbi[hi]]
+                oka, okb = np.isfinite(ca), np.isfinite(cb)
+                va[hi[oka]] = ca[oka]
+                vb[hi[okb]] = cb[okb]
+            da, db = va - pa, vb - pb
+            feats[vi, 0] = np.minimum(va, vb)
+            feats[vi, 1] = 0.5 * (va + vb)
+            feats[vi, 2] = np.abs(va - vb)
+            feats[vi, 3] = np.clip(va * vb, -8.0, 8.0)
+            feats[vi, 4] = np.minimum(da, db)
+            feats[vi, 5] = 0.5 * (da + db)
+
+        # Copy number
+        ca_i = np.array([self.cn_g2i.get(g, -1) for g in genes_a], dtype=np.int32)
+        cb_i = np.array([self.cn_g2i.get(g, -1) for g in genes_b], dtype=np.int32)
+        vc = (ca_i >= 0) & (cb_i >= 0)
+        if vc.any():
+            vi = np.flatnonzero(vc)
+            vai, vbi = ca_i[vi], cb_i[vi]
+            va, vb = self.cn_pan[vai].copy(), self.cn_pan[vbi].copy()
+            hc = x0_rows[vi] >= 0
+            if hc.any():
+                hi = np.flatnonzero(hc)
+                cr = x0_rows[vi[hi]]
+                ca = self.cn_z[cr, vai[hi]]
+                cb = self.cn_z[cr, vbi[hi]]
+                oka, okb = np.isfinite(ca), np.isfinite(cb)
+                va[hi[oka]] = ca[oka]
+                vb[hi[okb]] = cb[okb]
+            feats[vi, 6] = np.minimum(va, vb)
+            feats[vi, 7] = 0.5 * (va + vb)
+            feats[vi, 8] = np.abs(va - vb)
+
+        # Somatic inactivation & damaging mutations in the exact cell line
+        if self.inact is not None and has_c.any():
+            hi = np.flatnonzero(has_c)
+            cr = x0_rows[hi]
+            sa = np.array([self.som_g2i.get(genes_a[i], -1) for i in hi], dtype=np.int32)
+            sb = np.array([self.som_g2i.get(genes_b[i], -1) for i in hi], dtype=np.int32)
+            ia_v = np.zeros(len(hi), dtype=np.float32)
+            ib_v = np.zeros(len(hi), dtype=np.float32)
+            ma = sa >= 0
+            mb = sb >= 0
+            if ma.any():
+                ia_v[ma] = np.asarray(self.inact[cr[ma], sa[ma]]).ravel() > 0
+            if mb.any():
+                ib_v[mb] = np.asarray(self.inact[cr[mb], sb[mb]]).ravel() > 0
+            feats[hi, 9] = np.maximum(ia_v, ib_v)
+            feats[hi, 10] = ia_v + ib_v
+            if self.mut is not None:
+                mua = np.zeros(len(hi), dtype=np.float32)
+                mub = np.zeros(len(hi), dtype=np.float32)
+                if ma.any():
+                    mua[ma] = np.asarray(self.mut[cr[ma], sa[ma]]).ravel() > 0
+                if mb.any():
+                    mub[mb] = np.asarray(self.mut[cr[mb], sb[mb]]).ravel() > 0
+                feats[hi, 11] = np.maximum(mua, mub)
+                feats[hi, 12] = mua + mub
+
+        feats = np.nan_to_num(feats, nan=0.0, posinf=0.0, neginf=0.0)
+        return feats, self.cell_state[c_rows]
+
+    def extract_gene_features(self, context: str, gene: str) -> dict[str, float | bool | None]:
+        """Return leak-free single-gene multi-omics observations for one `(context, gene)`."""
+        c_row = int(self.resolve_rows([context])[0])
+        has_cell = c_row > 0
+        x0_row = c_row - 1
+
+        expr_z: float | None = None
+        expr_delta: float | None = None
+        ei = self.ex_g2i.get(gene, -1)
+        if ei >= 0:
+            pan = float(self.ex_pan[ei])
+            val = pan
+            if has_cell:
+                cv = float(self.ex_z[x0_row, ei])
+                if np.isfinite(cv):
+                    val = cv
+            if np.isfinite(val):
+                expr_z = val
+                expr_delta = val - pan if np.isfinite(pan) else 0.0
+
+        cn_z: float | None = None
+        ci = self.cn_g2i.get(gene, -1)
+        if ci >= 0:
+            val = float(self.cn_pan[ci])
+            if has_cell:
+                cv = float(self.cn_z[x0_row, ci])
+                if np.isfinite(cv):
+                    val = cv
+            if np.isfinite(val):
+                cn_z = val
+
+        somatic_inact: float | None = None
+        somatic_mut: float | None = None
+        if has_cell and self.inact is not None:
+            si = self.som_g2i.get(gene, -1)
+            if si >= 0:
+                somatic_inact = float(self.inact[x0_row, si] > 0)
+                if self.mut is not None:
+                    somatic_mut = float(self.mut[x0_row, si] > 0)
+
+        return {
+            "has_cell_context": has_cell,
+            "expr_z": expr_z,
+            "expr_delta": expr_delta,
+            "cn_z": cn_z,
+            "somatic_inact": somatic_inact,
+            "somatic_mut": somatic_mut,
+        }
+
+
+def load_human_cell_context(train_genes: set[str] | None = None) -> HumanCellContext:
+    """Load leak-free human cell-line expression, copy-number, and somatic mutation context."""
+    from sklearn.decomposition import TruncatedSVD
+
+    ensure_data_links()
+    if train_genes is None:
+        fam = load_families()
+        train_genes = set(
+            fam.filter((pl.col("species") == "human") & (pl.col("split") == "train"))["gene"].to_list()
+        )
+
+    z = np.load(DATA_DIR / "x0_human.npz", allow_pickle=True)
+    x0_ids = [str(x) for x in z["ids"]]
+    n_x0 = len(x0_ids)
+    id_to_row = {mid: i + 1 for i, mid in enumerate(x0_ids)}
+    alias_to_row: dict[str, int] = dict(id_to_row)
+
+    for vname in ("depmap_26q1", "demeter2", "projectscore"):
+        op = DATA_DIR / "outcomes" / vname / "obs.parquet"
+        if not op.exists():
+            continue
+        od = pl.read_parquet(op)
+        for r in od.iter_rows(named=True):
+            mid = str(r.get("ModelID") or "").strip()
+            ri = id_to_row.get(mid)
+            if ri is None:
+                continue
+            for col in ("CellLineName", "StrippedCellLineName", "cell"):
+                v = r.get(col)
+                if v:
+                    k = re.sub(r"[^A-Z0-9]", "", str(v).upper())
+                    if k:
+                        alias_to_row.setdefault(k, ri)
+                        if k.startswith("NCI") and len(k) > 4:
+                            alias_to_row.setdefault(k[3:], ri)
+
+    ex_genes = [str(g) for g in z["expression_genes"]]
+    ex_g2i = {g: i for i, g in enumerate(ex_genes)}
+    ex_raw = np.asarray(z["expression_values"], dtype=np.float32)
+    ex_tr = [i for i, g in enumerate(ex_genes) if g in train_genes]
+    if len(ex_tr) < 16:
+        ex_tr = list(range(len(ex_genes)))
+    ex_tr_v = ex_raw[:, ex_tr]
+    ex_fin_v = ex_tr_v[np.isfinite(ex_tr_v)]
+    ex_mu = float(ex_fin_v.mean()) if len(ex_fin_v) else 0.0
+    ex_sd = max(float(ex_fin_v.std()), 1e-4) if len(ex_fin_v) else 1.0
+    ex_z = np.where(np.isfinite(ex_raw), np.clip((ex_raw - ex_mu) / ex_sd, -4.0, 4.0), np.nan).astype(np.float32)
+    ex_pan = np.nan_to_num(np.nanmean(ex_z, axis=0), nan=0.0).astype(np.float32)
+
+    ex_sub = np.nan_to_num(ex_z[:, ex_tr], nan=0.0)
+    ex_sub -= ex_sub.mean(axis=0, keepdims=True)
+    k_ex = min(32, ex_sub.shape[0] - 1, ex_sub.shape[1] - 1)
+    st_ex = np.zeros((n_x0 + 1, 32), dtype=np.float32)
+    if k_ex >= 4:
+        p = TruncatedSVD(n_components=k_ex, random_state=0).fit_transform(ex_sub).astype(np.float32)
+        p /= np.maximum(np.linalg.norm(p, axis=1, keepdims=True), 1e-8)
+        st_ex[1:, :k_ex] = p
+
+    cn_genes = [str(g) for g in z["copy_number_genes"]]
+    cn_g2i = {g: i for i, g in enumerate(cn_genes)}
+    cn_raw = np.asarray(z["copy_number_values"], dtype=np.float32)
+    cn_tr = [i for i, g in enumerate(cn_genes) if g in train_genes]
+    if len(cn_tr) < 16:
+        cn_tr = list(range(len(cn_genes)))
+    cn_tr_v = cn_raw[:, cn_tr]
+    cn_fin_v = cn_tr_v[np.isfinite(cn_tr_v)]
+    cn_mu = float(cn_fin_v.mean()) if len(cn_fin_v) else 1.0
+    cn_sd = max(float(cn_fin_v.std()), 1e-4) if len(cn_fin_v) else 1.0
+    cn_z = np.where(np.isfinite(cn_raw), np.clip((cn_raw - cn_mu) / cn_sd, -4.0, 4.0), np.nan).astype(np.float32)
+    cn_pan = np.nan_to_num(np.nanmean(cn_z, axis=0), nan=0.0).astype(np.float32)
+
+    cn_sub = np.nan_to_num(cn_z[:, cn_tr], nan=0.0)
+    cn_sub -= cn_sub.mean(axis=0, keepdims=True)
+    k_cn = min(16, cn_sub.shape[0] - 1, cn_sub.shape[1] - 1)
+    st_cn = np.zeros((n_x0 + 1, 16), dtype=np.float32)
+    if k_cn >= 4:
+        p = TruncatedSVD(n_components=k_cn, random_state=0).fit_transform(cn_sub).astype(np.float32)
+        p /= np.maximum(np.linalg.norm(p, axis=1, keepdims=True), 1e-8)
+        st_cn[1:, :k_cn] = p
+
+    # Somatic inactivation + damaging mutations aligned to x0_ids
+    inact_aligned: sparse.csr_matrix | None = None
+    mut_aligned: sparse.csr_matrix | None = None
+    som_g2i: dict[str, int] = {}
+    st_som = np.zeros((n_x0 + 1, 16), dtype=np.float32)
+    ccle_dir = DATA_DIR / "evo" / "ccle_depmap"
+    if (ccle_dir / "units.parquet").exists() and (ccle_dir / "inact.npz").exists():
+        cu = pl.read_parquet(ccle_dir / "units.parquet")["unit"].to_list()
+        cg = pl.read_parquet(ccle_dir / "genes.parquet")["gene"].to_list()
+        som_g2i = {g: i for i, g in enumerate(cg)}
+        inact_raw = sparse.load_npz(ccle_dir / "inact.npz").tocsr()
+        mut_raw = sparse.load_npz(ccle_dir / "mut_dam.npz").tocsr() if (ccle_dir / "mut_dam.npz").exists() else None
+        u2r = {str(u): i for i, u in enumerate(cu)}
+        # Build (n_x0, n_som_genes) aligned matrices
+        src_rows, dst_rows = [], []
+        for idx, mid in enumerate(x0_ids):
+            ri = u2r.get(mid)
+            if ri is not None:
+                src_rows.append(ri)
+                dst_rows.append(idx)
+        if src_rows:
+            sel_mat = sparse.csr_matrix(
+                (np.ones(len(src_rows), dtype=np.float32), (dst_rows, src_rows)),
+                shape=(n_x0, inact_raw.shape[0]),
+            )
+            inact_aligned = (sel_mat @ inact_raw).tocsr()
+            if mut_raw is not None:
+                mut_aligned = (sel_mat @ mut_raw).tocsr()
+            som_tr = [i for i, g in enumerate(cg) if g in train_genes]
+            if len(som_tr) >= 16:
+                comb = inact_aligned[:, som_tr].astype(np.float32)
+                if mut_aligned is not None:
+                    comb = comb + 0.5 * mut_aligned[:, som_tr].astype(np.float32)
+                k_s = min(16, comb.shape[0] - 1, comb.shape[1] - 1)
+                if k_s >= 4:
+                    p = TruncatedSVD(n_components=k_s, random_state=0).fit_transform(comb).astype(np.float32)
+                    p /= np.maximum(np.linalg.norm(p, axis=1, keepdims=True), 1e-8)
+                    st_som[1:, :k_s] = p
+
+    cell_state = np.concatenate([st_ex, st_cn, st_som], axis=1).astype(np.float32)
+    cell_state[0] = 0.0
+    return HumanCellContext(
+        ex_z=ex_z,
+        ex_pan=ex_pan,
+        ex_g2i=ex_g2i,
+        cn_z=cn_z,
+        cn_pan=cn_pan,
+        cn_g2i=cn_g2i,
+        inact=inact_aligned,
+        mut=mut_aligned,
+        som_g2i=som_g2i,
+        cell_state=cell_state,
+        alias_to_row=alias_to_row,
+    )

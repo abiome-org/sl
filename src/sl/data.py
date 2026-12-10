@@ -1,20 +1,30 @@
-"""Build and load SLB 1 strict CV3 datasets."""
+"""Build and load orthogroup-disjoint multi-species synthetic lethality benchmark splits."""
 
 from __future__ import annotations
 
+from collections import defaultdict
 import hashlib
 import os
 from pathlib import Path
+import re
 
 import numpy as np
 import polars as pl
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("SLB_DATA_DIR", REPO_ROOT / "data"))
-SLB_DIR = DATA_DIR / "slb1"
+SLB_DIR = DATA_DIR / "slb"
+
+SLB_VERSION = "1.1"
 
 HEADLINE_SPECIES = ("human", "scer", "spom")
 ALL_SPECIES = ("human", "scer", "spom", "bsub", "cele", "dmel", "mmus")
+
+KO_MECHANISMS = ("CRISPR-KO", "CRISPR-Cas12a", "SGA", "E-MAP")
+KD_MECHANISMS = ("CRISPRi", "RNAi", "RNAi x mutant")
+
+# Threshold for expressed-both filtering in human screens (log2(TPM+1) in DepMap/CCLE x0)
+HUMAN_EXPR_MIN_THRESHOLD = 1.0
 
 
 def ensure_data_links() -> None:
@@ -23,16 +33,123 @@ def ensure_data_links() -> None:
     SLB_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _family_split(species: str, family: str, giant: set[tuple[str, str]]) -> str:
-    if (species, family) in giant:
+def _orthogroup_split(og_id: str, is_giant: bool) -> str:
+    """Deterministic 50 / 16 / 34 orthogroup split (giant superfamilies >150 genes pinned to train)."""
+    if is_giant:
         return "train"
-    digest = hashlib.blake2b(f"slb1|{species}|{family}".encode(), digest_size=8).hexdigest()
+    digest = hashlib.blake2b(f"slb_og|{og_id}".encode(), digest_size=8).hexdigest()
     bucket = int(digest, 16) % 100
-    if bucket < 55:
+    if bucket < 50:
         return "train"
-    if bucket < 75:
+    if bucket < 66:
         return "val"
     return "test"
+
+
+def _build_orthogroups(
+    obs_nodes: set[tuple[str, str]],
+    fam_raw: pl.DataFrame,
+    orth_raw: pl.DataFrame,
+) -> tuple[dict[tuple[str, str], str], dict[tuple[str, str], str], dict[tuple[str, str], str]]:
+    """Build unified cross-species orthogroups via union-find across all 7 species.
+
+    Merges within-species paralog families, pairwise orthologs, OrthoDB Eukaryota orthogroups
+    (size <= 150), and small LUCA eggNOG groups (size <= 25) linking bacteria to eukaryotes,
+    preventing cross-species ortholog leakage between train/val/test without creating multi-domain
+    super-hub hairballs.
+    """
+    nodes = set(obs_nodes)
+    fam_map: dict[tuple[str, str], str] = {}
+    for sp, g, f in zip(fam_raw["species"].to_list(), fam_raw["gene"].to_list(), fam_raw["family"].to_list()):
+        if sp in ALL_SPECIES and g:
+            nodes.add((sp, g))
+            fam_map[(sp, g)] = str(f)
+    for sa, ga, sb, gb in zip(
+        orth_raw["species_a"].to_list(),
+        orth_raw["gene_a"].to_list(),
+        orth_raw["species_b"].to_list(),
+        orth_raw["gene_b"].to_list(),
+    ):
+        if sa in ALL_SPECIES and ga:
+            nodes.add((sa, ga))
+        if sb in ALL_SPECIES and gb:
+            nodes.add((sb, gb))
+
+    parent: dict[tuple[str, str], tuple[str, str]] = {n: n for n in nodes}
+
+    def find(x: tuple[str, str]) -> tuple[str, str]:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: tuple[str, str], b: tuple[str, str]) -> None:
+        if a not in parent or b not in parent:
+            return
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    # 1. Within-species homology families
+    fgrp: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+    for (sp, g), f in fam_map.items():
+        fgrp[(sp, f)].append((sp, g))
+    for grp in fgrp.values():
+        first = grp[0]
+        for x in grp[1:]:
+            union(first, x)
+
+    # 2. Pairwise ortholog edges
+    for sa, ga, sb, gb in zip(
+        orth_raw["species_a"].to_list(),
+        orth_raw["gene_a"].to_list(),
+        orth_raw["species_b"].to_list(),
+        orth_raw["gene_b"].to_list(),
+    ):
+        union((sa, ga), (sb, gb))
+
+    # 3. Cross-species OrthoDB Eukaryota & compact LUCA eggNOG orthogroups (covers all 7 species)
+    og_path = DATA_DIR / "features" / "ortho_groups.parquet"
+    if og_path.exists():
+        og_df = pl.scan_parquet(og_path).filter(
+            pl.col("species").is_in(ALL_SPECIES)
+            & (pl.col("term").str.starts_with("orthodb:2759:") | pl.col("term").str.starts_with("eggnog:1:"))
+        ).collect()
+        euk_grp: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        luca_grp: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for sp, g, t in zip(og_df["species"].to_list(), og_df["gene_id"].to_list(), og_df["term"].to_list()):
+            key = (sp, g)
+            if key not in parent:
+                continue
+            if t.startswith("orthodb:2759:"):
+                euk_grp[t].append(key)
+            else:
+                luca_grp[t].append(key)
+        for grp in euk_grp.values():
+            if 2 <= len(grp) <= 150:
+                first = grp[0]
+                for x in grp[1:]:
+                    union(first, x)
+        for grp in luca_grp.values():
+            if 2 <= len(grp) <= 25 and any(sp == "bsub" for sp, _ in grp):
+                first = grp[0]
+                for x in grp[1:]:
+                    union(first, x)
+
+    comps: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+    for n in nodes:
+        comps[find(n)].append(n)
+
+    og_map: dict[tuple[str, str], str] = {}
+    split_map: dict[tuple[str, str], str] = {}
+    for members in comps.values():
+        rep = min(members)
+        og_id = f"og:{rep[0]}:{rep[1]}"
+        sp_split = _orthogroup_split(og_id, is_giant=(len(members) > 150))
+        for m in members:
+            og_map[m] = og_id
+            split_map[m] = sp_split
+    return fam_map, og_map, split_map
 
 
 def _build_single_fitness() -> pl.DataFrame:
@@ -40,7 +157,6 @@ def _build_single_fitness() -> pl.DataFrame:
     rows: list[pl.DataFrame] = []
     outcomes = DATA_DIR / "outcomes"
 
-    # Human: mean Chronos gene effect across DepMap cell lines (more negative = more essential)
     dm_dir = outcomes / "depmap_26q1"
     if not dm_dir.exists():
         dm_dir = outcomes / "depmap_24q4"
@@ -54,7 +170,6 @@ def _build_single_fitness() -> pl.DataFrame:
             .agg(pl.col("fitness").mean())
         )
 
-    # S. cerevisiae: Costanzo 2016 single-mutant fitness (lower = sicker; centered near 1.0)
     smf_path = outcomes / "costanzo2016_smf" / "table.parquet"
     if smf_path.exists():
         smf = pl.read_parquet(smf_path)
@@ -66,7 +181,6 @@ def _build_single_fitness() -> pl.DataFrame:
             .select(pl.lit("scer").alias("species"), pl.col("gene_a").alias("gene"), "fitness")
         )
 
-    # S. pombe: Rodriguez-Lopez 2023 phenomics mean fitness
     rl_dir = outcomes / "rodriguezlopez2023_phenomics"
     if rl_dir.exists():
         v = pl.read_parquet(rl_dir / "var.parquet")
@@ -84,8 +198,179 @@ def _build_single_fitness() -> pl.DataFrame:
     return pl.concat(rows).with_columns(pl.col("fitness").cast(pl.Float32))
 
 
+def _compute_human_expr_min(df: pl.DataFrame) -> np.ndarray:
+    """Compute min(expr_A(c), expr_B(c)) from x0_human.npz for human rows (NaN elsewhere)."""
+    out = np.full(len(df), np.nan, dtype=np.float32)
+    x0_path = DATA_DIR / "x0_human.npz"
+    if not x0_path.exists():
+        return out
+
+    h_mask = (df["species"] == "human").to_numpy()
+    if not h_mask.any():
+        return out
+
+    x0 = np.load(x0_path, allow_pickle=True)
+    x0_ids = {str(x): i for i, x in enumerate(x0["ids"])}
+    ex_g = {str(g): i for i, g in enumerate(x0["expression_genes"])}
+    ex_v = np.asarray(x0["expression_values"], dtype=np.float32)
+    ex_pan = np.nanmean(ex_v, axis=0).astype(np.float32)
+
+    alias_to_row: dict[str, int] = dict(x0_ids)
+    dep_obs_p = DATA_DIR / "outcomes" / "depmap_26q1" / "obs.parquet"
+    if dep_obs_p.exists():
+        dep_obs = pl.read_parquet(dep_obs_p)
+        for r in dep_obs.iter_rows(named=True):
+            mid = str(r.get("ModelID") or "").strip()
+            ri = x0_ids.get(mid)
+            if ri is None:
+                continue
+            for col in ("CellLineName", "StrippedCellLineName", "cell"):
+                v = r.get(col)
+                if v:
+                    k = re.sub(r"[^A-Z0-9]", "", str(v).upper())
+                    if k:
+                        alias_to_row.setdefault(k, ri)
+                        if k.startswith("NCI") and len(k) > 4:
+                            alias_to_row.setdefault(k[3:], ri)
+
+    h_idx = np.flatnonzero(h_mask)
+    h_sub = df.filter(pl.col("species") == "human")
+    ctxs = h_sub["context"].to_list()
+    ga = h_sub["gene_a"].to_list()
+    gb = h_sub["gene_b"].to_list()
+
+    ctx_cache: dict[str, int] = {}
+    for c in set(ctxs):
+        ci = -1
+        if "|ACH-" in c:
+            ci = alias_to_row.get(c.split("|")[1].strip(), -1)
+        if ci < 0:
+            k = re.sub(r"[^A-Z0-9]", "", c.split("|")[0].upper())
+            ci = alias_to_row.get(k, -1)
+            if ci < 0 and k.startswith("NCI") and len(k) > 4:
+                ci = alias_to_row.get(k[3:], -1)
+        ctx_cache[c] = ci
+
+    ia = np.array([ex_g.get(g, -1) for g in ga], dtype=np.int32)
+    ib = np.array([ex_g.get(g, -1) for g in gb], dtype=np.int32)
+    c_rows = np.array([ctx_cache[c] for c in ctxs], dtype=np.int32)
+
+    valid = (ia >= 0) & (ib >= 0)
+    if valid.any():
+        vi = np.flatnonzero(valid)
+        va = ex_pan[ia[vi]].copy()
+        vb = ex_pan[ib[vi]].copy()
+        has_c = c_rows[vi] >= 0
+        if has_c.any():
+            hi = np.flatnonzero(has_c)
+            cr = c_rows[vi[hi]]
+            ea_c = ex_v[cr, ia[vi[hi]]]
+            eb_c = ex_v[cr, ib[vi[hi]]]
+            ok_a = np.isfinite(ea_c)
+            ok_b = np.isfinite(eb_c)
+            va[hi[ok_a]] = ea_c[ok_a]
+            vb[hi[ok_b]] = eb_c[ok_b]
+        out[h_idx[vi]] = np.minimum(va, vb)
+    return out
+
+
+def _pos_cuts(base: pl.DataFrame) -> pl.DataFrame:
+    """Per-screen `c_edge_cap` buffering cutoff `max(0.08, |max(SL)|, quantile(score, 1 - p_SL))`.
+
+    A positive buffering hit must be at least as extreme as the screen's own SL magnitude edge (so
+    Polarity compares true negative vs. true positive epistasis at matched magnitude) and must sit in
+    the top `p_SL = n_SL / n_total` fraction of that screen-mechanism-context's scores (prevalence
+    cap, so buffering calls cannot outnumber SL calls). Screens with no SL call get `+inf`: they
+    contribute zero buffering rows instead of inheriting a sibling screen's cutoff.
+
+    SL scores are negative, so `|max(SL)|` is the SL boundary closest to zero, i.e. the weakest SL
+    magnitude that an opposite-sign buffering hit has to clear.
+    """
+    keys = ["species", "source", "mechanism", "context"]
+    grouped = base.group_by(keys).agg([
+        pl.len().alias("_n_tot"),
+        (pl.col("label") == 1).sum().alias("_n_sl"),
+        pl.col("score").filter(pl.col("label") == 1).max().abs().alias("_sl_edge"),
+        pl.col("score"),
+    ])
+    # Polars rejects a per-group quantile level, so the prevalence quantile is computed per group.
+    q_prev = [
+        float(np.quantile(np.asarray(scores, dtype=np.float64), 1.0 - min(0.5, n_sl / n_tot))) if n_sl else 0.0
+        for scores, n_sl, n_tot in zip(grouped["score"].to_list(), grouped["_n_sl"].to_list(), grouped["_n_tot"].to_list())
+    ]
+    return (
+        grouped.with_columns(pl.Series("_q_prev", q_prev, dtype=pl.Float64))
+        .with_columns(
+            pl.max_horizontal(
+                pl.lit(0.08), pl.col("_sl_edge").fill_null(0.0), pl.col("_q_prev")
+            ).alias("_pos_cut")
+        )
+        .with_columns(
+            pl.when(pl.col("_n_sl") == 0)
+            .then(pl.lit(float("inf")))
+            .otherwise(pl.col("_pos_cut"))
+            .alias("_pos_cut")
+        )
+        .select(keys + ["_pos_cut"])
+    )
+
+
+def _extract_signed_screen_rows(raw: pl.DataFrame) -> pl.DataFrame:
+    """Keep SL (gi_class=1), strict neutral (gi_class=0), and matched-magnitude positive GI (gi_class=-1).
+
+    Positive buffering / suppression hits are extracted from previously discarded non-SL rows whose
+    interaction score clears that screen's `c_edge_cap` cutoff (see `_pos_cuts`) so polarity tests
+    compare true negative vs. true positive epistasis at matched magnitude.
+    """
+    base = raw.filter(
+        pl.col("species").is_in(ALL_SPECIES)
+        & pl.col("score").is_not_null()
+        & pl.col("score").is_finite()
+        & pl.col("gene_a").is_not_null()
+        & pl.col("gene_b").is_not_null()
+    )
+
+    joined = base.join(_pos_cuts(base), on=["species", "source", "mechanism", "context"], how="left").with_columns(
+        pl.col("_pos_cut").fill_null(float("inf"))
+    )
+
+    labeled = (
+        joined.with_columns(
+            pl.when(pl.col("label") == 1)
+            .then(pl.lit(1, dtype=pl.Int8))
+            .when(pl.col("score") >= pl.col("_pos_cut"))
+            .then(pl.lit(-1, dtype=pl.Int8))
+            .when(pl.col("label") == 0)
+            .then(pl.lit(0, dtype=pl.Int8))
+            .otherwise(pl.lit(-99, dtype=pl.Int8))
+            .alias("gi_class")
+        )
+        .filter(pl.col("gi_class") != -99)
+        .with_columns(
+            pl.min_horizontal("gene_a", "gene_b").alias("g1"),
+            pl.max_horizontal("gene_a", "gene_b").alias("g2"),
+        )
+        .filter(pl.col("g1") != pl.col("g2"))
+        .group_by(["species", "source", "context", "g1", "g2"])
+        .agg([
+            pl.col("mechanism").first().alias("mechanism"),
+            pl.col("score").mean().cast(pl.Float32).alias("score"),
+            # If duplicate rows disagree, preserve SL (1) > Positive GI (-1) > Neutral (0)
+            pl.when((pl.col("gi_class") == 1).any())
+            .then(pl.lit(1, dtype=pl.Int8))
+            .when((pl.col("gi_class") == -1).any())
+            .then(pl.lit(-1, dtype=pl.Int8))
+            .otherwise(pl.lit(0, dtype=pl.Int8))
+            .alias("gi_class"),
+        ])
+        .with_columns((pl.col("gi_class") == 1).cast(pl.Int8).alias("label"))
+        .rename({"g1": "gene_a", "g2": "gene_b"})
+    )
+    return labeled
+
+
 def build_benchmark(force: bool = False) -> dict[str, int]:
-    """Assemble SLB 1 strict CV3 splits from parsed combinatorial screens."""
+    """Assemble strict cross-species orthogroup CV3 and generalization-track splits."""
     ensure_data_links()
     out_files = [
         SLB_DIR / "families.parquet",
@@ -95,81 +380,55 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
         SLB_DIR / "pairs_val.parquet",
         SLB_DIR / "pairs_test.parquet",
         SLB_DIR / "pairs_xspecies_train.parquet",
+        SLB_DIR / "pairs_xspecies_val.parquet",
         SLB_DIR / "pairs_xspecies_test.parquet",
+        SLB_DIR / "pairs_xmech_train.parquet",
+        SLB_DIR / "pairs_xmech_val.parquet",
+        SLB_DIR / "pairs_xmech_test.parquet",
+        SLB_DIR / "pairs_xkingdom_train.parquet",
+        SLB_DIR / "pairs_xkingdom_val.parquet",
+        SLB_DIR / "pairs_xkingdom_test.parquet",
     ]
     if not force and all(p.exists() for p in out_files):
         return {p.stem: pl.scan_parquet(p).select(pl.len()).collect().item() for p in out_files}
 
-    # 1. Load homology families & orthologs
-    fam_src = DATA_DIR / "families_raw.parquet"
-    orth_src = DATA_DIR / "orthologs_raw.parquet"
-    fam_raw = pl.read_parquet(fam_src).select(["species", "gene", "family"]).unique()
-    orth = pl.read_parquet(orth_src)
+    fam_raw = pl.read_parquet(DATA_DIR / "families_raw.parquet").select(["species", "gene", "family"]).unique()
+    orth = pl.read_parquet(DATA_DIR / "orthologs_raw.parquet")
     orth.write_parquet(SLB_DIR / "orthologs.parquet")
 
-    # Giant paralog families (>100 genes) stay in train so a single superfamily cannot dominate val/test.
-    fam_sizes = fam_raw.group_by(["species", "family"]).len()
-    giant = {
-        (r["species"], r["family"])
-        for r in fam_sizes.filter(pl.col("len") > 100).iter_rows(named=True)
-    }
-
-    # 2. Load all combinatorial genetic interaction screens
-    screen_dir = DATA_DIR / "screens"
     parts = []
-    for p in sorted(screen_dir.glob("*.parquet")):
-        df = pl.read_parquet(p).select(["species", "source", "context", "gene_a", "gene_b", "score", "label"])
+    for p in sorted((DATA_DIR / "screens").glob("*.parquet")):
+        df = pl.read_parquet(p).select(
+            ["species", "source", "context", "mechanism", "gene_a", "gene_b", "score", "label"]
+        )
         parts.append(df)
-    raw = pl.concat(parts)
+    clean = _extract_signed_screen_rows(pl.concat(parts))
 
-    # Keep valid binary calls with finite continuous interaction scores; canonicalize unordered pairs.
-    clean = (
-        raw.filter(
-            pl.col("species").is_in(ALL_SPECIES)
-            & pl.col("label").is_in([0, 1])
-            & pl.col("score").is_not_null()
-            & pl.col("score").is_finite()
-            & pl.col("gene_a").is_not_null()
-            & pl.col("gene_b").is_not_null()
+    # The gene-family split is frozen: rebuilding labels must not re-partition orthogroups, so every
+    # gene keeps the split it had in the published benchmark.
+    fam_path = SLB_DIR / "families.parquet"
+    if fam_path.exists():
+        fam_table = pl.read_parquet(fam_path)
+    else:
+        obs_nodes = set(zip(clean["species"].to_list(), clean["gene_a"].to_list())) | set(
+            zip(clean["species"].to_list(), clean["gene_b"].to_list())
         )
-        .with_columns(
-            pl.min_horizontal("gene_a", "gene_b").alias("g1"),
-            pl.max_horizontal("gene_a", "gene_b").alias("g2"),
-        )
-        .filter(pl.col("g1") != pl.col("g2"))
-        .group_by(["species", "source", "context", "g1", "g2"])
-        .agg(
-            pl.col("score").mean().cast(pl.Float32).alias("score"),
-            pl.col("label").mean().ge(0.5).cast(pl.Int8).alias("label"),
-        )
-        .rename({"g1": "gene_a", "g2": "gene_b"})
-    )
+        fam_map, og_map, split_map = _build_orthogroups(obs_nodes, fam_raw, orth)
+        all_nodes = sorted(og_map.keys())
+        fam_table = pl.DataFrame({
+            "species": [sp for sp, _ in all_nodes],
+            "gene": [g for _, g in all_nodes],
+            "family": [fam_map.get(k, f"singleton:{k[0]}:{k[1]}") for k in all_nodes],
+            "orthogroup": [og_map[k] for k in all_nodes],
+            "split": [split_map[k] for k in all_nodes],
+        })
+        fam_table.write_parquet(fam_path)
 
-    # 3. Assign every observed gene to a homology family and deterministic CV3 split
-    obs_genes = pl.concat(
-        [
-            clean.select(["species", pl.col("gene_a").alias("gene")]),
-            clean.select(["species", pl.col("gene_b").alias("gene")]),
-        ]
-    ).unique()
-    fam_full = (
-        obs_genes.join(fam_raw, on=["species", "gene"], how="left")
-        .with_columns(pl.coalesce("family", pl.concat_str([pl.lit("singleton:"), "gene"])).alias("family"))
-    )
-    splits_col = [
-        _family_split(sp, fam, giant)
-        for sp, fam in zip(fam_full["species"].to_list(), fam_full["family"].to_list())
-    ]
-    fam_table = fam_full.with_columns(pl.Series("split", splits_col)).sort(["species", "gene"])
-    fam_table.write_parquet(SLB_DIR / "families.parquet")
-
-    # 4. Single-gene fitness table
     fit_df = _build_single_fitness()
     fit_df.write_parquet(SLB_DIR / "single_fitness.parquet")
 
-    # 5. Join families, splits, and single-gene fitness onto pairs
-    fa = fam_table.rename({"gene": "gene_a", "family": "fam_a", "split": "split_a"})
-    fb = fam_table.rename({"gene": "gene_b", "family": "fam_b", "split": "split_b"})
+    fa = fam_table.rename({"gene": "gene_a", "family": "fam_a", "orthogroup": "og_a", "split": "split_a"})
+    fb = fam_table.rename({"gene": "gene_b", "family": "fam_b", "orthogroup": "og_b", "split": "split_b"})
     fit_a = fit_df.rename({"gene": "gene_a", "fitness": "fit_a"})
     fit_b = fit_df.rename({"gene": "gene_b", "fitness": "fit_b"})
 
@@ -179,7 +438,7 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
         .join(fit_a, on=["species", "gene_a"], how="left")
         .join(fit_b, on=["species", "gene_b"], how="left")
         .with_columns(
-            (pl.col("fam_a") == pl.col("fam_b")).alias("is_paralog"),
+            (pl.col("og_a") == pl.col("og_b")).alias("is_paralog"),
             pl.when((pl.col("split_a") == "train") & (pl.col("split_b") == "train"))
             .then(pl.lit("train"))
             .when((pl.col("split_a") == "val") & (pl.col("split_b") == "val"))
@@ -190,57 +449,79 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
             .alias("split"),
         )
     )
+    annotated = annotated.with_columns(pl.Series("expr_min", _compute_human_expr_min(annotated)))
 
     cols = [
         "row_id",
         "species",
         "source",
         "context",
+        "mechanism",
         "gene_a",
         "gene_b",
         "fam_a",
         "fam_b",
+        "og_a",
+        "og_b",
         "is_paralog",
         "fit_a",
         "fit_b",
+        "expr_min",
         "score",
+        "gi_class",
         "label",
     ]
-    counts: dict[str, int] = {}
-    for sp_name in ("train", "val", "test"):
-        sub = (
-            annotated.filter(pl.col("split") == sp_name)
-            .sort(["species", "source", "context", "gene_a", "gene_b"])
+
+    def _write(name: str, sub: pl.DataFrame) -> int:
+        ordered = (
+            sub.sort(["species", "source", "context", "gene_a", "gene_b"])
             .with_row_index("row_id")
             .select(cols)
         )
-        sub.write_parquet(SLB_DIR / f"pairs_{sp_name}.parquet")
-        counts[f"pairs_{sp_name}"] = len(sub)
+        ordered.write_parquet(SLB_DIR / f"pairs_{name}.parquet")
+        return len(ordered)
 
-    # Cross-species zero-shot track: train strictly on non-human screens, test on strict-CV3 human test.
-    xs_train = (
-        annotated.filter((pl.col("species") != "human") & (pl.col("split") != "drop"))
-        .sort(["species", "source", "context", "gene_a", "gene_b"])
-        .with_row_index("row_id")
-        .select(cols)
-    )
-    xs_train.write_parquet(SLB_DIR / "pairs_xspecies_train.parquet")
-    counts["pairs_xspecies_train"] = len(xs_train)
+    counts: dict[str, int] = {}
+    for sp_name in ("train", "val", "test"):
+        counts[f"pairs_{sp_name}"] = _write(sp_name, annotated.filter(pl.col("split") == sp_name))
 
-    xs_test = (
-        pl.read_parquet(SLB_DIR / "pairs_test.parquet")
-        .filter(pl.col("species") == "human")
-        .drop("row_id")
-        .with_row_index("row_id")
-        .select(cols)
+    # Track: Cross-Species Zero-Shot (non-human train/val orthogroups -> human test orthogroups)
+    counts["pairs_xspecies_train"] = _write(
+        "xspecies_train", annotated.filter((pl.col("species") != "human") & (pl.col("split") == "train"))
     )
-    xs_test.write_parquet(SLB_DIR / "pairs_xspecies_test.parquet")
-    counts["pairs_xspecies_test"] = len(xs_test)
+    counts["pairs_xspecies_val"] = _write(
+        "xspecies_val", annotated.filter((pl.col("species") != "human") & (pl.col("split") == "val"))
+    )
+    counts["pairs_xspecies_test"] = _write(
+        "xspecies_test", annotated.filter((pl.col("species") == "human") & (pl.col("split") == "test"))
+    )
+
+    # Track: Cross-Mechanism (complete KO/deletion train/val -> knockdown CRISPRi/RNAi test)
+    counts["pairs_xmech_train"] = _write(
+        "xmech_train", annotated.filter(pl.col("mechanism").is_in(KO_MECHANISMS) & (pl.col("split") == "train"))
+    )
+    counts["pairs_xmech_val"] = _write(
+        "xmech_val", annotated.filter(pl.col("mechanism").is_in(KO_MECHANISMS) & (pl.col("split") == "val"))
+    )
+    counts["pairs_xmech_test"] = _write(
+        "xmech_test", annotated.filter(pl.col("mechanism").is_in(KD_MECHANISMS) & (pl.col("split") == "test"))
+    )
+
+    # Track: Cross-Kingdom (eukaryote train/val orthogroups -> prokaryote B. subtilis test orthogroups)
+    counts["pairs_xkingdom_train"] = _write(
+        "xkingdom_train", annotated.filter((pl.col("species") != "bsub") & (pl.col("split") == "train"))
+    )
+    counts["pairs_xkingdom_val"] = _write(
+        "xkingdom_val", annotated.filter((pl.col("species") != "bsub") & (pl.col("split") == "val"))
+    )
+    counts["pairs_xkingdom_test"] = _write(
+        "xkingdom_test", annotated.filter((pl.col("species") == "bsub") & (pl.col("split") == "test"))
+    )
     return counts
 
 
 def load_split(split: str = "test", species: str | None = None) -> pl.DataFrame:
-    """Load a split parquet (`train`, `val`, `test`, `xspecies_train`, `xspecies_test`)."""
+    """Load a split parquet (`train`, `val`, `test`, `xspecies_*`, `xmech_*`, `xkingdom_*`, `loao_*`)."""
     path = SLB_DIR / f"pairs_{split}.parquet"
     if not path.exists():
         raise FileNotFoundError(f"{path} not found; run `slb build` first.")

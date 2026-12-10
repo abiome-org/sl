@@ -1,0 +1,92 @@
+{
+  "name": "llm_evo_frontier",
+  "track": "xkingdom",
+  "uses_text_fm": true,
+  "family": "LLM + Genomic DNA FM (Graph-Free)",
+  "year": "2026",
+  "paper": "Qwen3-4B + Harrier + Evo2-1B + GENERator (2026)",
+  "notes": "Strictly graph-free and ontology-free open-weight LLM + genomic DNA FM baseline (Qwen3-4B, Harrier-0.6B, Evo2-1B, GENERator) with shared cross-species space and signed epistasis loss.",
+  "split": "xkingdom_test",
+  "headline": {
+    "sl_score": 0.45123723932023463,
+    "pathway": 0.39148936170212767,
+    "polarity": 0.5109851169383416,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.5991256693440429,
+    "mf_auroc": 0.5991256693440429,
+    "auprc": 0.02765280498839502,
+    "lift_1pct": 3.6233296823658265,
+    "spearman": 0.010283315612556075,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.45123723932023463,
+      "pathway": 0.39148936170212767,
+      "quad_acc": 0.39148936170212767,
+      "anchor_auroc": 0.5666685015648714,
+      "polarity": 0.5109851169383416,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.5991256693440429,
+      "mf_auroc": 0.5991256693440429,
+      "auprc": 0.02765280498839502,
+      "lift_1pct": 3.6233296823658265,
+      "spearman": 0.010283315612556075,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 83,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 11027,
+      "pos": 83,
+      "pathway": 0.39148936170212767,
+      "quad_acc": 0.39148936170212767,
+      "anchor_auroc": 0.5666685015648714,
+      "n_quads": 235,
+      "n_anchors": 75,
+      "path_pos": 80,
+      "polarity": 0.5109851169383416,
+      "pol_pos": 17,
+      "paralog": null,
+      "para_pos": 3,
+      "auroc": 0.5991256693440429,
+      "mf_auroc": 0.5991256693440429,
+      "auprc": 0.02765280498839502,
+      "lift_1pct": 3.6233296823658265,
+      "spearman": 0.010283315612556075
+    }
+  }
+}

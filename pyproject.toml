@@ -20,6 +20,7 @@ dependencies = [
 
 [project.scripts]
 slb = "sl.cli:main"
+principia = "principia.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/sl"]
+packages = ["src/sl", "src/principia"]

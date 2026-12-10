@@ -1,0 +1,92 @@
+{
+  "name": "tahoe_pie",
+  "track": "xkingdom",
+  "uses_text_fm": true,
+  "family": "Perturbation FM + Perceiver-IO",
+  "year": "2025-26",
+  "paper": "Tahoe-x1 3B + Arc PIE (bioRxiv 2025-2026)",
+  "notes": "Multimodal Perceiver-IO gene latent bottleneck over Tahoe-x1 3B, ESM-C 6B, Qwen3-4B, GO/Domain/PPI/STRING, DepMap co-essentiality, and cancer cell-line multi-omics FiLM with signed epistasis loss.",
+  "split": "xkingdom_test",
+  "headline": {
+    "sl_score": 0.5732119969238656,
+    "pathway": 0.6042553191489362,
+    "polarity": 0.5421686746987951,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.6121250352286338,
+    "mf_auroc": 0.6121250352286338,
+    "auprc": 0.012628052840502566,
+    "lift_1pct": 2.4155531215772177,
+    "spearman": 0.016815179155607596,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.5732119969238656,
+      "pathway": 0.6042553191489362,
+      "quad_acc": 0.6042553191489362,
+      "anchor_auroc": 0.575111111741303,
+      "polarity": 0.5421686746987951,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.6121250352286338,
+      "mf_auroc": 0.6121250352286338,
+      "auprc": 0.012628052840502566,
+      "lift_1pct": 2.4155531215772177,
+      "spearman": 0.016815179155607596,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 83,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 11027,
+      "pos": 83,
+      "pathway": 0.6042553191489362,
+      "quad_acc": 0.6042553191489362,
+      "anchor_auroc": 0.575111111741303,
+      "n_quads": 235,
+      "n_anchors": 75,
+      "path_pos": 80,
+      "polarity": 0.5421686746987951,
+      "pol_pos": 17,
+      "paralog": null,
+      "para_pos": 3,
+      "auroc": 0.6121250352286338,
+      "mf_auroc": 0.6121250352286338,
+      "auprc": 0.012628052840502566,
+      "lift_1pct": 2.4155531215772177,
+      "spearman": 0.016815179155607596
+    }
+  }
+}

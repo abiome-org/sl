@@ -1,0 +1,92 @@
+{
+  "name": "musl",
+  "track": "xkingdom",
+  "uses_text_fm": false,
+  "family": "Tri-Branch CNN+MLP+GNN",
+  "year": "2025",
+  "paper": "MuSL (2025)",
+  "notes": "Tri-branch 2D expression-map CNN + tabular GO/domain/cell-line multi-omics MLP + 2-layer ESM-2 3B GraphSAGE with gated cross-branch attention and signed epistasis loss.",
+  "split": "xkingdom_test",
+  "headline": {
+    "sl_score": 0.44984091560233425,
+    "pathway": 0.451063829787234,
+    "polarity": 0.44861800141743446,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.3914947068977665,
+    "mf_auroc": 0.3914947068977665,
+    "auprc": 0.0057584733076241216,
+    "lift_1pct": 0.0,
+    "spearman": -0.02535129686885229,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.44984091560233425,
+      "pathway": 0.451063829787234,
+      "quad_acc": 0.451063829787234,
+      "anchor_auroc": 0.41670019586381557,
+      "polarity": 0.44861800141743446,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.3914947068977665,
+      "mf_auroc": 0.3914947068977665,
+      "auprc": 0.0057584733076241216,
+      "lift_1pct": 0.0,
+      "spearman": -0.02535129686885229,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 83,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 11027,
+      "pos": 83,
+      "pathway": 0.451063829787234,
+      "quad_acc": 0.451063829787234,
+      "anchor_auroc": 0.41670019586381557,
+      "n_quads": 235,
+      "n_anchors": 75,
+      "path_pos": 80,
+      "polarity": 0.44861800141743446,
+      "pol_pos": 17,
+      "paralog": null,
+      "para_pos": 3,
+      "auroc": 0.3914947068977665,
+      "mf_auroc": 0.3914947068977665,
+      "auprc": 0.0057584733076241216,
+      "lift_1pct": 0.0,
+      "spearman": -0.02535129686885229
+    }
+  }
+}
