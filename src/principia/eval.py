@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 import torch
 from torch import Tensor
+from torch.nn import functional as F
 
 from .cores import basal_set, epistasis, pair_set, single_set
 from .objectives import WorldModel
@@ -142,36 +143,47 @@ class PairInputs(NamedTuple):
     cells: tuple[Tensor, ...]
     singles: Tensor
     row_singles: np.ndarray
+    genes: Tensor
     dosage: Tensor
     measured: Tensor
 
     @classmethod
     def build(cls, model: WorldModel, store: PureBioStore, inputs: SLInputs) -> PairInputs:
-        contexts = inputs.contexts
-        if not store.cells.has_training_profiles:
-            contexts = contexts.copy()
-            contexts[:, 0] = -1
+        contexts = inputs.contexts.copy()
+        # Missing profiles share a single cell identity even under operator dropout.
+        ids, index = np.unique(contexts[:, 0], return_inverse=True)
+        contexts[:, 0] = np.array([i if store.cells.get(i) is not None else -1 for i in ids])[index]
         contexts, row_ctx = np.unique(contexts, axis=0, return_inverse=True)
         n = store.n_genes + 1
         codes = row_ctx.reshape(-1, 1) * n + inputs.pairs + 1
         sg, rows = np.unique(codes, return_inverse=True)
-        singles = np.column_stack((sg // n, sg % n - 1))
-        dosage, measured = store.cells.dosages(contexts[singles[:, 0], 0], singles[:, 1])
+        # A cell can appear in multiple cohorts. Its gene operators share the same
+        # noise and dropout even when their basal rollout contexts differ.
+        cells = contexts[sg // n, 0]
+        operators, op_idx = np.unique(cells * n + sg % n, return_inverse=True)
+        genes = operators % n - 1
+        singles = np.column_stack((sg // n, op_idx))
+        dosage, measured = store.cells.dosages(operators // n, genes)
         return cls(model.cell_inputs(store, *contexts.T), model.tensor(singles, torch.long), rows.reshape(-1, 2),
-                   model.tensor(dosage), model.tensor(measured, torch.bool))
+                   model.tensor(genes, torch.long), model.tensor(dosage), model.tensor(measured, torch.bool))
 
     def encode(self, model: WorldModel, batch_size: int, selected: Tensor | slice = slice(None),
-               *, keep: Tensor | None = None):
+               *, keep: Tensor | None = None, cell_panel_dropout: float = 0.0, dosage_noise: float = 0.0,
+               op_dropout: float = 0.0):
         enc = model.encoder
-        ctx, genes = self.singles[selected].T
-        unique, index = torch.unique(genes, return_inverse=True)
+        ctx, operators = self.singles[selected].T
+        ids, op_idx = torch.unique(operators, return_inverse=True)
+        unique, index = torch.unique(self.genes[ids], return_inverse=True)
         raw = torch.cat([enc.gene_ops(g, keep=keep) for g in unique.split(batch_size)])
-        ops = enc.with_dosage(raw[index], self.dosage[selected], self.measured[selected])
+        ops = enc.with_dosage(raw[index], self.dosage[ids], self.measured[ids], dosage_noise=dosage_noise)
+        if op_dropout > 0:
+            ops = F.dropout(ops, p=op_dropout, training=True)
         species, cohort, panel, dosage, inverse = self.cells
         contexts, ctx = torch.unique(ctx, return_inverse=True)
         cells, remap = torch.unique(inverse[contexts], return_inverse=True)
-        slots = enc.cell_slots(species[contexts], cohort[contexts], panel[cells], dosage[cells], remap, keep=keep)
-        return slots, ops, ctx
+        slots = enc.cell_slots(species[contexts], cohort[contexts], panel[cells], dosage[cells], remap,
+                               keep=keep, cell_panel_dropout=cell_panel_dropout)
+        return slots, ops[op_idx], ctx
 
 
 def simultaneous_effects(base: Tensor, singles: Tensor, double: Tensor, ctx: Tensor, a: Tensor, b: Tensor):

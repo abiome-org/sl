@@ -10,6 +10,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from .cell import DOSAGE_DIM
 from .config import DATA_TIER_GROUPS, PrincipiaConfig
 from .kernel import fused_modality_project, supports_cuda_kernels
 
@@ -105,7 +106,7 @@ class BioEncoder(nn.Module):
         self.pool_out = nn.Linear(q * b, d)
         self.pool_norm = nn.RMSNorm(d)
         self.missing_gene = nn.Parameter(torch.randn(b) * 0.02)
-        self.dosage_film = nn.Linear(4, 2 * d, bias=False)
+        self.dosage_film = nn.Linear(DOSAGE_DIM, 2 * d, bias=False)
         nn.init.zeros_(self.dosage_film.weight)
         self.mode_emb = nn.Embedding(n_modes, d)
         self.prototypes = nn.Parameter(torch.randn(cfg.n_slots, d) * 0.4)
@@ -124,7 +125,7 @@ class BioEncoder(nn.Module):
         self.branch_up = nn.Linear(cfg.branch_rank, b, bias=False)
         self.register_buffer("observed_species", torch.tensor(observed_species, dtype=torch.bool), persistent=False)
         self.cell_q = nn.Linear(d, b, bias=False)
-        self.cell_kv = nn.Linear(b + 4, 2 * b, bias=False)
+        self.cell_kv = nn.Linear(b + DOSAGE_DIM, 2 * b, bias=False)
         self.cell_out = nn.Linear(b, d)
         nn.init.zeros_(self.cell_out.weight)
         nn.init.zeros_(self.cell_out.bias)
@@ -218,7 +219,11 @@ class BioEncoder(nn.Module):
         result = torch.where(flat[:, None] >= 0, result, 0)
         return result.reshape(*shape, self.cfg.enc_dim)
 
-    def with_dosage(self, u: Tensor, dosage: Tensor, has_dosage: Tensor) -> Tensor:
+    def with_dosage(self, u: Tensor, dosage: Tensor, has_dosage: Tensor, *, dosage_noise: float = 0.0) -> Tensor:
+        if dosage_noise > 0:
+            dosage = dosage.clone()
+            continuous = (0, 1, 3)
+            dosage[..., continuous] += torch.randn_like(dosage[..., continuous]) * dosage_noise
         present = has_dosage[..., None]
         values = torch.where(present, dosage, 0).to(self.dosage_film.weight.dtype)
         scale, shift = self.dosage_film(values).to(u.dtype).chunk(2, dim=-1)
@@ -239,7 +244,8 @@ class BioEncoder(nn.Module):
             z = z.unflatten(1, (n, -1)).mean(dim=2)
         return z
 
-    def cell_slots(self, species, cohort, panel_ids, panel_dosage, cell_inverse, *, change=None, keep=None):
+    def cell_slots(self, species, cohort, panel_ids, panel_dosage, cell_inverse, *, change=None, keep=None,
+                   cell_panel_dropout: float = 0.0):
         context = self.context_vector(species, cohort)
         if change is not None:
             context = context + change
@@ -261,6 +267,10 @@ class BioEncoder(nn.Module):
         q = self.cell_q(self.prototypes).unflatten(-1, (heads, -1)).transpose(0, 1)
         valid = panel_ids >= 0
         measured = valid.any(1)
+        if cell_panel_dropout > 0:
+            # If all landmarks would drop, keep the highest draw among valid entries.
+            draws = torch.rand(valid.shape, device=valid.device).masked_fill(~valid, -1)
+            valid = valid & ((draws >= cell_panel_dropout) | (draws == draws.amax(1, keepdim=True)))
         # Give empty panels a finite attention row and discard the entire
         # projected residual, including its learned bias, for those cells.
         valid = valid | ~measured[:, None]

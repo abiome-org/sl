@@ -117,12 +117,13 @@ def _parser() -> argparse.ArgumentParser:
     contrast = ContrastConfig()
     for name in ("steps", "batch_size", "depth", "slots", "core_lr", "encoder_lr", "modality_lr",
                  "potential_lr", "context_lr", "l2sp_weight", "ema_decay",
-                 "modality_dropout", "cross_clade_dropout", "op_dropout"):
+                 "modality_dropout", "cross_clade_dropout", "op_dropout", "cell_panel_dropout", "dosage_noise"):
         value = getattr(contrast, name)
         arg_type = int if name == "slots" else (float if name.endswith("_lr") else type(value))
         dense.add_argument("--" + name.replace("_", "-"), type=arg_type, default=value)
     dense.add_argument("--crossed-context", action="store_true")
     dense.add_argument("--balance-repeats", action="store_true")
+    dense.add_argument("--balance-cells", action="store_true")
     dense.add_argument("--trajectory-loss", action=argparse.BooleanOptionalAction, default=contrast.trajectory_loss)
     encoder = dense.add_mutually_exclusive_group()
     encoder.add_argument("--adapt-encoder", action="store_true", default=contrast.adapt_encoder)

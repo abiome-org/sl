@@ -103,9 +103,12 @@ class ContrastConfig:
     modality_dropout: float = 0.35
     cross_clade_dropout: float = 0.5
     op_dropout: float = 0.15
+    cell_panel_dropout: float = 0.25
+    dosage_noise: float = 0.10
     random_init: RandomInit | None = None
     crossed_context: bool = False
     balance_repeats: bool = False
+    balance_cells: bool = False
     trajectory_loss: bool = True
     adapt_encoder: bool = True
     adapt_modalities: bool = False
@@ -122,8 +125,11 @@ class ContrastConfig:
         for opt_lr in (self.modality_lr, self.potential_lr, self.context_lr):
             if opt_lr is not None and opt_lr <= 0:
                 raise ValueError("Optional contrast learning rates must be positive")
-        if not (0 <= self.modality_dropout < 1 and 0 <= self.cross_clade_dropout <= 1 and 0 <= self.op_dropout < 1):
+        if not (0 <= self.modality_dropout < 1 and 0 <= self.cross_clade_dropout <= 1 and 0 <= self.op_dropout < 1
+                and 0 <= self.cell_panel_dropout < 1):
             raise ValueError("Dropout probabilities must lie in [0, 1)")
+        if not math.isfinite(self.dosage_noise) or self.dosage_noise < 0:
+            raise ValueError("Dosage noise must be finite and nonnegative")
         if not (0 <= self.ema_decay < 1):
             raise ValueError("ema_decay must lie in [0, 1)")
         if self.l2sp_weight < 0 or (self.slots is not None and self.slots < 1):
@@ -141,9 +147,10 @@ class _Pool:
     rows: np.ndarray
     others: np.ndarray | None = None
     matched: bool = False
+    cells: tuple[int | str, ...] = ()
 
 
-def _matched(pools, study, idx, gi, fit, cov, support, *, buffering=False):
+def _matched(pools, study, cells, idx, gi, fit, cov, support, *, buffering=False):
     pos = gi[idx] == (-1 if buffering else 1)
     n = int(pos.sum())
     if min(n, len(idx) - n) < 2:
@@ -161,7 +168,21 @@ def _matched(pools, study, idx, gi, fit, cov, support, *, buffering=False):
         if not w:
             continue
         higher = ~pos[g] if buffering else pos[g]
-        pools.append(_Pool(study, min(n, len(idx) - n) * w, idx[g[higher]], idx[g[~higher]], matched))
+        pools.append(_Pool(study, min(n, len(idx) - n) * w, idx[g[higher]], idx[g[~higher]], matched, cells))
+
+
+def _cell_weights(store: PureBioStore, data: SLInputs) -> dict[int, float]:
+    """Inverse kernel density among unique measured training cells."""
+    human = (data.df["species"] == "human").to_numpy()
+    ids = np.unique(data.contexts[human, 0])
+    profiles = {i: z for i in ids if i >= 0 and (z := store.cells.fit_expression_z(i)) is not None}
+    if not profiles:
+        return {}
+    z = np.stack(list(profiles.values()))
+    z /= np.maximum(np.linalg.norm(z, axis=1, keepdims=True), 1e-12)
+    density = np.exp((z @ z.T) / 0.25).sum(axis=1)
+    weights = 1. / density
+    return dict(zip(profiles, (weights / weights.mean()).clip(0.25, 6.).tolist()))
 
 
 def _measured_cells(store: PureBioStore, data: SLInputs) -> np.ndarray:
@@ -190,7 +211,7 @@ def _crossed_cells(pools, frame, cells, gi, score, rng):
             continue
         ii = group["index"].to_numpy()
         rows = group.select(pl.struct(pair).rank("dense").alias("pair"))["pair"].to_numpy() - 1
-        _, col = np.unique(group["cell"].to_numpy(), return_inverse=True)
+        cell_ids, col = np.unique(group["cell"].to_numpy(), return_inverse=True)
         matrix = np.full((int(rows.max()) + 1, int(col.max()) + 1), -1, np.int64)
         matrix[rows, col] = ii
         _, og = np.unique(group.select("og_a", "og_b").to_numpy(), return_inverse=True)
@@ -228,29 +249,33 @@ def _crossed_cells(pools, frame, cells, gi, score, rng):
                 if len(ix):
                     first, second = a[ix], partners[ix, k]
                     quads = np.column_stack((l[first], r[second], r[first], l[second]))
-                    pools[name].append(_Pool(study, math.sqrt(valid.any(1).sum()), quads))
+                    pools[name].append(_Pool(study, math.sqrt(valid.any(1).sum()), quads,
+                                             cells=(cell_ids[i], cell_ids[j])))
 
 
-def _pools(frame: pl.DataFrame, support: np.ndarray, rng: np.random.Generator, measured_cells=None):
+def _pools(data: SLInputs, support: np.ndarray, rng: np.random.Generator, measured_cells=None):
+    frame = data.df
     pools = defaultdict(list)
     a, b = _gene_ids(frame)
     gi, score, fa, fb, expr, para = (frame[k].to_numpy() for k in
                                      ("gi_class", "score", "fit_a", "fit_b", "expr_min", "is_paralog"))
     lo, hi = np.minimum(fa, fb), np.maximum(fa, fb)
     index = frame.select("species", "source", "context", "gene_a", "gene_b").with_row_index("row")
-    for (sp, src, _), group in index.group_by("species", "source", "context", maintain_order=True):
+    for (sp, src, context), group in index.group_by("species", "source", "context", maintain_order=True):
         study = (sp, src)
         rows = group["row"].to_numpy()
         if len(rows) < 10:
             continue
+        cell = data.contexts[rows[0], 0]
+        cells = (cell if cell >= 0 else context,) if sp == "human" else ()
         has_expr = sp == "human" and np.isfinite(expr[rows]).mean() > .5
         selected = rows[expr[rows] >= HUMAN_EXPR_MIN_THRESHOLD] if has_expr else rows
         cov = expr if has_expr else hi
         pathway = selected[~para[selected] & (gi[selected] >= 0)]
-        _matched(pools["pathway"], study, pathway, gi, lo, cov, support)
-        _matched(pools["paralog"], study, selected[para[selected] & (gi[selected] >= 0)], gi, lo, cov, support)
-        _matched(pools["polarity"], study, selected[gi[selected] != 0], gi, lo, cov, support)
-        _matched(pools["buffer"], study, selected[gi[selected] <= 0], gi, lo, cov, support, buffering=True)
+        _matched(pools["pathway"], study, cells, pathway, gi, lo, cov, support)
+        _matched(pools["paralog"], study, cells, selected[para[selected] & (gi[selected] >= 0)], gi, lo, cov, support)
+        _matched(pools["polarity"], study, cells, selected[gi[selected] != 0], gi, lo, cov, support)
+        _matched(pools["buffer"], study, cells, selected[gi[selected] <= 0], gi, lo, cov, support, buffering=True)
 
         valid = rows[np.isfinite(score[rows])]
         for level in np.unique(support[valid]):
@@ -262,7 +287,7 @@ def _pools(frame: pl.DataFrame, support: np.ndarray, rng: np.random.Generator, m
             keep = np.abs(diff) >= max(1e-8, np.median(np.abs(diff)))
             pairs = np.where((diff > 0)[:, None], np.column_stack((i, j)), np.column_stack((j, i)))
             if keep.any():
-                pools["signed"].append(_Pool(study, len(finite), pairs[keep]))
+                pools["signed"].append(_Pool(study, len(finite), pairs[keep], cells=cells))
 
         neg = pathway[gi[pathway] == 0]
         if len(neg) < 2:
@@ -281,7 +306,7 @@ def _pools(frame: pl.DataFrame, support: np.ndarray, rng: np.random.Generator, m
                     chunks.append(sample if label == 1 else sample[:, [2, 3, 0, 1]])
             if chunks:
                 quads = np.concatenate(chunks)
-                pools[name].append(_Pool(study, min(len(pos), len(quads)), quads))
+                pools[name].append(_Pool(study, min(len(pos), len(quads)), quads, cells=cells))
 
     if measured_cells is not None:
         _crossed_cells(pools, frame, measured_cells, gi, score, rng)
@@ -306,7 +331,7 @@ def _pools(frame: pl.DataFrame, support: np.ndarray, rng: np.random.Generator, m
     return {key: v for key, v in pools.items() if v}
 
 
-def _draw(pool: list[_Pool], n: int, rng: np.random.Generator):
+def _draw(pool: list[_Pool], n: int, rng: np.random.Generator, cell_weights=None):
     studies = defaultdict(float)
     totals = defaultdict(float)
     for p in pool:
@@ -316,6 +341,24 @@ def _draw(pool: list[_Pool], n: int, rng: np.random.Generator):
     species_weight = {"human": 2., "scer": 1., "spom": 1.}
     prob = np.array([p.mass / math.sqrt(studies[p.study]) * species_weight.get(p.study[0], .15)
                      / max(totals[p.study[0]], math.sqrt(512)) for p in pool])
+    if cell_weights is not None:
+        # Keep the species mixture fixed. Aggregate across studies and matching
+        # strata before damping the contribution of a large single-cell screen.
+        mass = defaultdict(float)
+        for p in pool:
+            if len(p.cells) == 1:
+                mass[p.cells[0]] += p.mass
+        human = np.array([bool(p.cells) for p in pool])
+        total = prob[human].sum()
+        for i, p in enumerate(pool):
+            if len(p.cells) == 1:
+                cell, = p.cells
+                prob[i] *= cell_weights.get(cell, 1.) / math.sqrt(mass[cell])
+            elif len(p.cells) == 2:
+                a, b = p.cells
+                prob[i] *= math.sqrt(cell_weights.get(a, 1.) * cell_weights.get(b, 1.))
+        if total:
+            prob[human] *= total / prob[human].sum()
     counts = rng.multinomial(n, prob / prob.sum())
     samples = []
     for p, count in zip(pool, counts):
@@ -335,10 +378,10 @@ class ContrastSchedule:
     n_unique: int
 
     @classmethod
-    def build(cls, data: SLInputs, support, cfg: ContrastConfig, rng, *, measured_cells=None):
-        if cfg.crossed_context != (measured_cells is not None):
-            raise ValueError("Crossed comparisons require matched basal cell identifiers")
-        pools = _pools(data.df, support, rng, measured_cells)
+    def build(cls, store: PureBioStore, data: SLInputs, support, cfg: ContrastConfig, rng):
+        measured = _measured_cells(store, data) if cfg.crossed_context else None
+        cell_weights = _cell_weights(store, data) if cfg.balance_cells else None
+        pools = _pools(data, support, rng, measured)
         weights = {"pathway": 2, "polarity": 2, "paralog": 2, "signed": 2, "buffer": 1,
                    "switch": 1, "context": 1, "switch_swap": 1, "context_swap": 1, "swap": 1, "buffer_swap": 1}
         total = sum(w for k, w in weights.items() if k in pools)
@@ -346,7 +389,7 @@ class ContrastSchedule:
             raise ValueError("No eligible contrasts")
         counts = {k: cfg.batch_size * w // total for k, w in weights.items() if k in pools}
         counts[next(iter(counts))] += cfg.batch_size - sum(counts.values())
-        sampled = {k: _draw(pools[k], n * cfg.steps, rng) for k, n in counts.items()}
+        sampled = {k: _draw(pools[k], n * cfg.steps, rng, cell_weights) for k, n in counts.items()}
         rows = np.concatenate([x.reshape(cfg.steps, -1) for x in sampled.values()], axis=1)
         return cls(rows, counts, len(np.unique(rows)))
 
@@ -429,20 +472,23 @@ def _contrast_modality_keep(model: WorldModel, cfg: ContrastConfig) -> Tensor | 
 def contrast_effects(
     model: WorldModel, bank: PairInputs, selected: Tensor, endpoints: Tensor, *,
     trajectory: bool = False, keep: Tensor | None = None, op_dropout: float = 0.0,
+    cell_panel_dropout: float = 0.0, dosage_noise: float = 0.0,
 ) -> Tensor:
     """Share each recurring singleton and basal state within this microbatch."""
-    slots, u, ctx = bank.encode(model, model.cfg.eval_batch_size, selected, keep=keep)
-    if op_dropout > 0:
-        # Apply identically to each unique (cell, gene) operator so A, B, and AB share the mask.
-        u = F.dropout(u, p=op_dropout, training=True)
+    slots, u, ctx = bank.encode(model, model.cfg.eval_batch_size, selected, keep=keep, op_dropout=op_dropout,
+                                cell_panel_dropout=cell_panel_dropout, dosage_noise=dosage_noise)
     a, b = endpoints.T
+    # Reuse the double rollout too. Recomputing identical pairs in different
+    # batch positions can round differently, even with shared operators.
+    pairs, rows = torch.unique(torch.minimum(a, b) * len(u) + torch.maximum(a, b), return_inverse=True)
+    a, b = pairs // len(u), pairs % len(u)
     states = slots, slots[ctx], slots[ctx[a]]
     sets = basal_set(slots), single_set(u), pair_set(u[a], u[b], a != b)
     depth = model.cfg.k_eval
     outputs = rollout_groups(model.core, states, sets, depth, depth, trajectory)
     base, single, double = (out.phi_traj if trajectory else out.phi_final for out in outputs)
     delta, _, _ = simultaneous_effects(base, single, double, ctx[a], a, b)
-    return -delta
+    return -delta[..., rows]
 
 
 def train_contrast(model: WorldModel, store: PureBioStore, parent: dict, cfg: ContrastConfig, *,
@@ -480,6 +526,8 @@ def train_contrast(model: WorldModel, store: PureBioStore, parent: dict, cfg: Co
         if track in ("xspecies", "xkingdom"):
             # Target species receive no gradient on cross-species/kingdom tracks; keep species frames aligned.
             maps.discard("species")
+        if track.startswith("loao_"):
+            maps.discard("cohort")
         if cfg.context_lr is not None:
             shared = [p.requires_grad_(True) for name, p in model.encoder.named_parameters()
                       if name.split(".", 1)[0] in (maps - context_names)]
@@ -518,8 +566,7 @@ def train_contrast(model: WorldModel, store: PureBioStore, parent: dict, cfg: Co
         torch.cuda.reset_peak_memory_stats(device)
     data = SLInputs.train_split(store, track)
     support = fitness_support(store, data.pairs)
-    measured = _measured_cells(store, data) if cfg.crossed_context else None
-    schedule = ContrastSchedule.build(data, support, cfg, np.random.default_rng(seed), measured_cells=measured)
+    schedule = ContrastSchedule.build(store, data, support, cfg, np.random.default_rng(seed))
     print(f"{track} | {len(data.df):,} eligible, {schedule.n_unique:,} sampled rows, {schedule.counts} per update",
           flush=True)
     rows, compact = np.unique(schedule.rows, return_inverse=True)
@@ -558,7 +605,8 @@ def train_contrast(model: WorldModel, store: PureBioStore, parent: dict, cfg: Co
                 keep = _contrast_modality_keep(model, cfg)
                 result = contrast_effects(model, bank, ids[step - 1], endpoints[step - 1],
                                           trajectory=cfg.trajectory_loss,
-                                          keep=keep, op_dropout=cfg.op_dropout)
+                                          keep=keep, op_dropout=cfg.op_dropout,
+                                          cell_panel_dropout=cfg.cell_panel_dropout, dosage_noise=cfg.dosage_noise)
                 weights = None if loss_weights is None else loss_weights[step - 1, comparisons]
                 loss = schedule.loss(result, counts, weights)
             loss.backward()
