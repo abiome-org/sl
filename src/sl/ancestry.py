@@ -2,11 +2,12 @@
 
 Ancestry proportions come from SNP-array ADMIXTURE estimates across 1,393 CCLE/COSMIC cell lines:
   Dutil et al. (2019), "An Interactive Resource to Probe Genetic Diversity and Estimated Ancestry
-  in Cancer Cell Lines", Cancer Research 79(7):1263-1273 (PMC6445736).
+  in Cancer Cell Lines", Cancer Research 79(7):1263-1273 (PMC6445675).
 
-Two cell lines without an ECLA match use reported Cellosaurus assignments. Their
-proportions are unknown. The LOAO track holds out one assigned ancestry at a time
-on double-CRISPR screens, including interference as well as knockout assays.
+The supplemental lookup covers the 26Q1 ECLA gaps and selected non-DepMap lines.
+Cellosaurus release 57 Population and ATCC donor descriptors are reported proxies,
+not genetic proportions. Keep the original descriptors and record URLs with them.
+Only the published genomic estimates have proportions.
 """
 
 from __future__ import annotations
@@ -35,11 +36,6 @@ LOAO_ANCESTRIES = ("AFR", "EAS", "EUR")
 LOAO_MATCHED_AXES = ("polarity", "paralog")
 DOMINANT_THRESHOLD = 0.50
 
-_KNOWN_NON_ECLA_ANCESTRY: dict[str, str] = {
-    "HSC5": "EAS",  # Japanese squamous cell carcinoma (JCRB1016)
-    "PC9": "EAS",   # Japanese lung adenocarcinoma (ECACC 90071810)
-}
-
 LOAO_FOLDS: tuple[tuple[str, str, str, str], ...] = tuple(
     (
         anc,
@@ -52,7 +48,7 @@ LOAO_FOLDS: tuple[tuple[str, str, str, str], ...] = tuple(
 
 
 def _norm_key(name: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", str(name).upper())
+    return re.sub(r"[^A-Z0-9]", "", str(name).split("|", 1)[0].upper())
 
 
 def _fval(v: Any) -> float:
@@ -78,11 +74,13 @@ def _load_ecla_lookups() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str,
             }
             top_pop = max(SUPERPOPS, key=lambda p: probs[p])
             dom = top_pop if probs[top_pop] >= DOMINANT_THRESHOLD else "ADMIX"
-            rec = {"ancestry": dom, "source": "dutil2019_ecla", **probs}
+            rec = {"ancestry": dom, "source": "dutil2019_ecla", "reported": None,
+                   "reference": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6445675/", **probs}
             cv = str(row.get("CVCL") or "").strip()
             if cv and cv.upper() != "NA":
                 if cv.startswith("_"):
                     cv = "CVCL" + cv
+                rec["rrid"] = cv.upper()
                 by_cvcl[cv.upper()] = rec
             for col in ("ID", "Aliases"):
                 v = str(row.get(col) or "").strip()
@@ -90,88 +88,100 @@ def _load_ecla_lookups() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str,
                     for tok in re.split(r"[;,|]", v):
                         k = _norm_key(tok)
                         if k:
-                            by_name[k] = rec
-    return by_cvcl, by_name
+                            # A shared alias alone cannot identify either donor.
+                            if k in by_name and by_name[k] != rec:
+                                by_name[k] = {}
+                            else:
+                                by_name[k] = rec
+    return by_cvcl, {k: rec for k, rec in by_name.items() if rec}
 
 
-def _load_depmap_rrids() -> dict[str, str]:
-    rr_map: dict[str, str] = {}
-    p = DATA_DIR / "outcomes" / "depmap_26q1" / "obs.parquet"
-    if not p.exists():
-        return rr_map
-    dep = pl.read_parquet(p)
-    if "RRID" not in dep.columns:
-        return rr_map
-    for r in dep.iter_rows(named=True):
-        rr = str(r["RRID"] or "").upper().replace("RRID:", "").strip()
-        if not rr:
-            continue
-        mid = str(r.get("ModelID") or "").strip()
-        if mid:
-            rr_map[mid] = rr
-        for col in ("CellLineName", "StrippedCellLineName", "cell"):
-            v = r.get(col)
-            if v:
-                k = _norm_key(v)
-                if k:
-                    rr_map[k] = rr
-    return rr_map
+def _identities(contexts: list[str]) -> dict[str, str]:
+    """Connect names through model and RRID aliases, including IDs absent from 26Q1."""
+    parent: dict[str, str] = {}
+
+    def root(key: str) -> str:
+        parent.setdefault(key, key)
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    def link(*keys: str) -> None:
+        ids = [root(k) for k in keys if k]
+        if ids:
+            # Prefer a CVCL accession to a model ID, then a normalized name.
+            best = min(ids, key=lambda k: (not k.startswith("CVCL_"), not k.startswith("ACH-"), k))
+            for key in ids:
+                parent[key] = best
+
+    path = DATA_DIR / "outcomes/depmap_26q1/obs.parquet"
+    if path.exists():
+        for r in pl.read_parquet(path).iter_rows(named=True):
+            link(r["ModelID"], (r["RRID"] or "").removeprefix("RRID:"),
+                 *(_norm_key(r[k]) for k in ("CellLineName", "StrippedCellLineName", "cell") if r.get(k)))
+    for r in _extra_records():
+        link(r["RRID"], r["ModelID"], _norm_key(r["name"]))
+    for ctx in contexts:
+        name, *suffix = ctx.upper().split("|")
+        link(_norm_key(name), *(k.removeprefix("RRID:") for k in (name, *suffix)
+                                if k.startswith(("ACH-", "CVCL_", "RRID:CVCL_"))))
+    # A few ECLA lines (including HeLa) are absent from the 26Q1 subset.
+    _, by_name = _load_ecla_lookups()
+    for ctx in contexts:
+        key = _norm_key(ctx)
+        rrid = by_name.get(key, {}).get("rrid")
+        if rrid and not root(key).startswith("CVCL_"):
+            link(key, rrid)
+    return {ctx: root(_norm_key(ctx)) for ctx in contexts}
+
+
+def _extra_records() -> list[dict[str, str]]:
+    with ECLA_PATH.with_name("ancestry_extra.csv").open() as fh:
+        return list(csv.DictReader(fh))
 
 
 def infer_context_ancestry(contexts: list[str] | None = None) -> pl.DataFrame:
-    """Return ancestry, assignment source and available proportions for each context."""
+    """Resolve genomic evidence first, preserving explicit admixed and unknown calls."""
     if contexts is None:
-        ctx_set: set[str] = set()
-        for sp_name in ("train", "val", "test"):
-            df = load_split(sp_name, species="human")
-            ctx_set.update(df["context"].unique().to_list())
-        contexts = sorted(ctx_set)
+        contexts = sorted({
+            ctx for split in ("train", "val", "test")
+            for ctx in pl.scan_parquet(SLB_DIR / f"pairs_{split}.parquet")
+            .filter(pl.col("species") == "human").select("context").unique().collect()["context"]
+        })
 
     by_cvcl, by_name = _load_ecla_lookups()
-    rr_map = _load_depmap_rrids()
-
-    rows: list[dict[str, Any]] = []
-    for ctx in contexts:
-        ach = ctx.split("|")[1] if "|ACH-" in ctx else ""
-        base_k = _norm_key(ctx.split("|")[0])
-        rr = rr_map.get(ach) or rr_map.get(base_k)
-        rec = by_cvcl.get(rr) if (rr and rr in by_cvcl) else by_name.get(base_k)
-        if rec is not None:
-            rows.append({"context": ctx, **rec})
-        elif base_k in _KNOWN_NON_ECLA_ANCESTRY:
-            rows.append({
-                "context": ctx,
-                "ancestry": _KNOWN_NON_ECLA_ANCESTRY[base_k],
-                "source": "cellosaurus_reported",
-                **{p: float("nan") for p in SUPERPOPS},
-            })
-        else:
-            rows.append({
-                "context": ctx,
-                "ancestry": "Unmapped",
-                "source": "unmapped",
-                **{p: float("nan") for p in SUPERPOPS},
-            })
-    return pl.DataFrame(rows)
+    identities = _identities(contexts)
+    supplemental = {r["RRID"] or r["ModelID"]: r for r in _extra_records()}
+    rows = []
+    for ctx, identity in identities.items():
+        rec = by_cvcl.get(identity)
+        extra = supplemental.get(identity)
+        if rec is None and extra:
+            source = "genomic" if extra["EUR"] else "reported" if extra["ancestry"] in SUPERPOPS else "unmapped"
+            rec = {
+                "ancestry": extra["ancestry"], "source": source,
+                "reference": extra["source"], "reported": extra["reported"] or None,
+                **{p: float(extra[p] or "nan") for p in SUPERPOPS},
+            }
+        if rec is None:
+            rec = by_name.get(_norm_key(ctx))
+        rows.append({"context": ctx, "identity": identity, **(rec or {
+            "ancestry": "Unmapped", "source": "unmapped", "reference": None, "reported": None,
+            **{p: float("nan") for p in SUPERPOPS},
+        })})
+    return pl.DataFrame(rows, infer_schema_length=None).drop("rrid", strict=False)
 
 
 def _canonical_context_map(frames: list[pl.DataFrame]) -> dict[str, str]:
-    """Collapse context spellings that differ only by case or punctuation onto one cell-line ID.
-
-    Some screens store the same line as `HeLa` and others as `HELA`; left alone, one cell line becomes
-    two half-sized screens that each fail the per-screen positive thresholds. The canonical spelling is
-    the most frequent one, ties broken alphabetically so the choice is deterministic.
-    """
-    counts: dict[str, dict[str, int]] = {}
+    """Use the most frequent observed spelling, breaking ties lexicographically."""
+    counts: dict[str, int] = {}
     for df in frames:
-        for ctx, n in df.group_by("context").agg(pl.len().alias("n")).iter_rows():
-            counts.setdefault(_norm_key(ctx), {}).setdefault(ctx, 0)
-            counts[_norm_key(ctx)][ctx] += int(n)
-    return {
-        ctx: max(spellings.items(), key=lambda kv: (kv[1], kv[0]))[0]
-        for spellings in counts.values()
-        for ctx in spellings
-    }
+        for ctx, n in df.group_by("context").len().iter_rows():
+            counts[ctx] = counts.get(ctx, 0) + n
+    identities = _identities(list(counts))
+    canonical = {identities[c]: c for c in sorted(counts, key=lambda c: (counts[c], c))}
+    return {ctx: canonical[key] for ctx, key in identities.items()}
 
 
 def build_loao_splits(force: bool = False) -> dict[str, int]:
@@ -181,26 +191,19 @@ def build_loao_splits(force: bool = False) -> dict[str, int]:
     if not force and all((SLB_DIR / fn).exists() for fn in out_names):
         return {Path(fn).stem: pl.scan_parquet(SLB_DIR / fn).select(pl.len()).collect().item() for fn in out_names}
 
-    sample_df = load_split("test", species="human")
-    cols = sample_df.columns
-
     h_tr = load_split("train", species="human")
+    cols = h_tr.columns
     h_va = load_split("val", species="human")
     h_te = load_split("test", species="human")
     ctx_map = _canonical_context_map([h_tr, h_va, h_te])
 
-    ctx_set: set[str] = set()
-    for df in (h_tr, h_va, h_te):
-        ctx_set.update(df["context"].unique().to_list())
-
-    anc_df = infer_context_ancestry(sorted({ctx_map.get(c, c) for c in ctx_set}))
+    anc_df = infer_context_ancestry(sorted(set(ctx_map.values())))
     anc_df.write_parquet(SLB_DIR / "human_context_ancestry.parquet")
     anc_map = dict(zip(anc_df["context"].to_list(), anc_df["ancestry"].to_list()))
 
     def _subset(df: pl.DataFrame, allowed: set[str]) -> pl.DataFrame:
         df = df.with_columns(pl.col("context").replace(ctx_map))
-        keep = [anc_map.get(c, "Unmapped") in allowed for c in df["context"].to_list()]
-        return df.filter(pl.Series(keep))
+        return df.filter(pl.col("context").is_in([c for c, a in anc_map.items() if a in allowed]))
 
     counts: dict[str, int] = {}
     for held_out, tr_name, va_name, te_name in LOAO_FOLDS:

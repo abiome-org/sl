@@ -34,7 +34,7 @@ Genes across all seven species (`human`, *S. cerevisiae*, *S. pombe*, *B. subtil
 - **Cross-Species (`xspecies`)** uses nonhuman training pairs (`2,009,528` rows before eligibility filtering) and evaluates human pairs in held-out orthogroups (`249,495` test rows). The split constrains SLB training labels. It allows human molecular data during pretraining and human target validation during model selection.
 - **Cross-Mechanism (`xmech`):** Trained strictly on KO/deletion mechanisms (`2,442,408` pairs: `CRISPR-KO`, `CRISPR-Cas12a`, `SGA`, `E-MAP`), tested on held-out knockdown orthogroups (`53,511` pairs across `CRISPRi`, `RNAi` and `RNAi x mutant`).
 - **Cross-Kingdom (`xkingdom`)** uses eukaryotic training pairs (`2,522,356` rows before eligibility filtering) and evaluates *B. subtilis* pairs in held-out orthogroups (`11,044` test rows).
-- **Leave-One-Ancestry-Out (`loao`)** holds out one of `AFR`, `EAS` and `EUR` at a time on human double-CRISPR screens, including CRISPRi. The mapping uses SNP-derived ancestry proportions from Dutil et al. (2019), with reported Cellosaurus assignments for HSC5 and PC9 when ECLA has no match. The fold populations also differ in study and perturbation mechanism, so differences between folds cannot be attributed to ancestry alone.
+- **Leave-One-Ancestry-Out (`loao`)** holds out one of `AFR`, `EAS` and `EUR` at a time on human double-CRISPR screens, including CRISPRi. The mapping uses Dutil et al. (2019) SNP-derived estimates, supplemented by genomic data and reported donor populations from Cellosaurus and ATCC. The ancestry table distinguishes reported proxies from measured proportions and retains the original source. Unknown and admixed contexts stay outside the three folds. The fold populations also differ in study and perturbation mechanism, so differences between folds cannot be attributed to ancestry alone.
 
 SLB 1.1 derives buffering cutoffs from whole screens before splitting. Principia recomputes support within the eligible training track and drops disagreements without adding pairs or relabeling missing evidence as neutral. The original row inclusion rule can still depend on whole-screen statistics. Validation and test labels stay fixed.
 
@@ -210,6 +210,8 @@ obs, reward, done, info = aenv.step(("assay", 3))
 ## Usage
 
 The data directory contains the SLB screens, feature tables and perturbation corpora. It is excluded from Git. Both CLIs use `SLB_DATA_DIR` to locate an external data root. Set it explicitly for a wheel install. For a fresh data root with the source files and legacy gene registry in place, run `slb build`, then `principia build-corpus`, then `principia build-full-sidecar`. The base and full stores live under `principia_v2_canonical/`. Checkpoints are bound to the corpus and sidecar manifests used during fitting. Changing the registry requires rebuilding both stores and retraining.
+
+To stage additional human screens, install `openpyxl` and run `python -m sl.ingest_extra`. The builder reads both `screens/` and `screens_extra/`. Set `SLB_OUT_DIR="$SLB_DATA_DIR/slb_expanded"` for both `slb build --force` and subsequent reads to keep the rebuilt splits separate. Existing assignments always come from `$SLB_DATA_DIR/slb/families.parquet`.
 
 ```bash
 pip install -e .

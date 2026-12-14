@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import warnings
 from collections import defaultdict
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import polars as pl
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("SLB_DATA_DIR", REPO_ROOT / "data")).expanduser().resolve()
-SLB_DIR = DATA_DIR / "slb"
+SLB_DIR = Path(os.environ.get("SLB_OUT_DIR", DATA_DIR / "slb")).expanduser().resolve()
 
 SLB_VERSION = "1.1"
 
@@ -386,6 +387,77 @@ def _extract_signed_screen_rows(raw: pl.DataFrame) -> pl.DataFrame:
     return labeled
 
 
+def _screen_rows() -> pl.DataFrame:
+    """Canonicalize before computing cutoffs. Count repeated measurements only once."""
+    from sl.ancestry import _canonical_context_map
+
+    paths = [p for folder in ("screens", "screens_extra")
+             for p in sorted((DATA_DIR / folder).glob("*.parquet"))]
+    keys = ["species", "source", "context", "gene_a", "gene_b"]
+    columns = [*keys, "mechanism", "score", "label"]
+    contexts = pl.scan_parquet(paths).filter(pl.col("species") == "human").select("context").collect()
+    aliases = _canonical_context_map([contexts])
+    # Only files sharing a source need to be in memory together for deduplication.
+    sources = defaultdict(list)
+    for path in paths:
+        for source in pl.scan_parquet(path).select("source").unique().collect()["source"]:
+            sources[source].append(path)
+    parts = []
+    for source, files in sources.items():
+        raw = pl.scan_parquet(files).filter(pl.col("source") == source).select(columns).collect()
+        if "human" in raw["species"]:
+            raw = raw.with_columns(
+                pl.when(pl.col("species") == "human").then(pl.col("context").replace(aliases))
+                .otherwise(pl.col("context")).alias("context")
+            )
+        # Wolf assayed the same pairs with two nucleases. Each needs its own
+        # cutoff before _extract_signed_screen_rows collapses the pair.
+        if len(files) > 1 or "human" in raw["species"]:
+            raw = raw.with_columns(
+                pl.min_horizontal("gene_a", "gene_b").alias("gene_a"),
+                pl.max_horizontal("gene_a", "gene_b").alias("gene_b"),
+            ).unique([*keys, "mechanism"], keep="first", maintain_order=True)
+        parts.append(_extract_signed_screen_rows(raw))
+    return pl.concat(parts)
+
+
+def _benchmark_families(clean: pl.DataFrame, families: pl.DataFrame, orth: pl.DataFrame) -> pl.DataFrame:
+    """Extend the published components without moving or joining frozen groups."""
+    frozen_path = DATA_DIR / "slb/families.parquet"
+    frozen = pl.read_parquet(frozen_path) if frozen_path.exists() else None
+    observed = set()
+    for side in ("gene_a", "gene_b"):
+        observed.update(clean.select("species", side).unique().iter_rows())
+    old = {}
+    if frozen is not None:
+        old = {(sp, g): (og, split) for sp, g, og, split in
+               frozen.select("species", "gene", "orthogroup", "split").iter_rows()}
+        if observed <= old.keys():
+            return frozen
+
+    fam, groups, splits = _build_orthogroups(observed.union(old), families, orth)
+    new = sorted(observed - old.keys()) if old else sorted(groups)
+    anchors = defaultdict(set)
+    for node, assignment in old.items():
+        anchors[groups[node]].add(assignment)
+    rows = []
+    for sp, gene in new:
+        key = sp, gene
+        group = groups[key]
+        matches = anchors[group]
+        if len(matches) > 1:
+            # A new gene cannot safely inherit multiple frozen components.
+            # Keep the measurements in the source file, outside every split.
+            warnings.warn(f"Excluding {key}, which bridges frozen orthogroups {sorted(matches)}", stacklevel=2)
+            continue
+        og, split = next(iter(matches), (group, splits[key]))
+        rows.append((sp, gene, fam.get(key, f"singleton:{sp}:{gene}"), og, split))
+    if not rows and frozen is not None:
+        return frozen
+    additions = pl.DataFrame(rows, schema=["species", "gene", "family", "orthogroup", "split"], orient="row")
+    return additions if frozen is None else frozen.vstack(additions)
+
+
 def build_benchmark(force: bool = False) -> dict[str, int]:
     """Assemble strict cross-species orthogroup CV3 and generalization-track splits."""
     ensure_data_links()
@@ -413,33 +485,11 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
     orth = pl.read_parquet(DATA_DIR / "orthologs_raw.parquet")
     orth.write_parquet(SLB_DIR / "orthologs.parquet")
 
-    parts = []
-    for p in sorted((DATA_DIR / "screens").glob("*.parquet")):
-        df = pl.read_parquet(p).select(
-            ["species", "source", "context", "mechanism", "gene_a", "gene_b", "score", "label"]
-        )
-        parts.append(df)
-    clean = _extract_signed_screen_rows(pl.concat(parts))
-
-    # The gene-family split is frozen: rebuilding labels must not re-partition orthogroups, so every
-    # gene keeps the split it had in the published benchmark.
-    fam_path = SLB_DIR / "families.parquet"
-    if fam_path.exists():
-        fam_table = pl.read_parquet(fam_path)
-    else:
-        obs_nodes = set(zip(clean["species"].to_list(), clean["gene_a"].to_list())) | set(
-            zip(clean["species"].to_list(), clean["gene_b"].to_list())
-        )
-        fam_map, og_map, split_map = _build_orthogroups(obs_nodes, fam_raw, orth)
-        all_nodes = sorted(og_map.keys())
-        fam_table = pl.DataFrame({
-            "species": [sp for sp, _ in all_nodes],
-            "gene": [g for _, g in all_nodes],
-            "family": [fam_map.get(k, f"singleton:{k[0]}:{k[1]}") for k in all_nodes],
-            "orthogroup": [og_map[k] for k in all_nodes],
-            "split": [split_map[k] for k in all_nodes],
-        })
-        fam_table.write_parquet(fam_path)
+    clean = _screen_rows()
+    fam_table = _benchmark_families(clean, fam_raw, orth)
+    path = SLB_DIR / "families.parquet"
+    if not path.exists() or not pl.read_parquet(path).equals(fam_table):
+        fam_table.write_parquet(path)
 
     fit_df = _build_single_fitness()
     fit_df.write_parquet(SLB_DIR / "single_fitness.parquet")
