@@ -559,10 +559,8 @@ def _build_strict_eff_splits(
                 ia = uid_map_s.get(ua) if sa in SP_TO_ID else None
                 ib = uid_map_s.get(ub) if sb in SP_TO_ID else None
                 if ia is not None and ib is not None:
-                    if gene_splits[ib] > eff[ia]:
-                        eff[ia] = gene_splits[ib]
-                    if gene_splits[ia] > eff[ib]:
-                        eff[ib] = gene_splits[ia]
+                    eff[ia] = max(eff[ia], gene_splits[ib])
+                    eff[ib] = max(eff[ib], gene_splits[ia])
                     _link(ia, ib)
 
     # Propagate strict split guard across aliases and non-benchmark homologs
@@ -1218,15 +1216,11 @@ def _build_cell_state_bank(
 
     cmp_csv = DATA_DIR / "evo" / "_raw" / "cmp" / "model_list_20250630.csv"
     if cmp_csv.exists():
-        try:
-            cdf = pl.read_csv(cmp_csv, ignore_errors=True)
-            if "BROAD_ID" in cdf.columns and "model_name" in cdf.columns:
-                for bid, mname in zip(cdf["BROAD_ID"].to_list(), cdf["model_name"].to_list()):
-                    ci = id_to_cidx.get(str(bid or "").strip())
-                    if ci is not None and mname:
-                        _reg_alias(mname, ci)
-        except Exception:
-            pass
+        cdf = pl.read_csv(cmp_csv, columns=["BROAD_ID", "model_name"], infer_schema=False)
+        for bid, mname in cdf.select("BROAD_ID", "model_name").iter_rows():
+            ci = id_to_cidx.get(str(bid or "").strip())
+            if ci is not None and mname:
+                _reg_alias(mname, ci)
 
     for deriv_alias, base_alias in (("A375P", "A375"), ("HUH751", "HUH7"), ("JURKATE61", "JURKAT")):
         if base_alias in alias_to_cidx:
@@ -1713,7 +1707,7 @@ def _pack_tabular_viab_corpora(
             "n_contexts": int(blk_f16.shape[0]),
             "n_mapped_cells": 0,
             "has_cond_vec": bool(has_cv),
-            "n_train_genes": int(len(tr_cols)),
+            "n_train_genes": len(tr_cols),
             "n_val_genes": int((sp_arr == 1).sum()),
             "mu": mu,
             "sd": sd,
@@ -1811,7 +1805,7 @@ def _pack_tabular_viab_corpora(
                 "n_contexts": int(blk_f16.shape[0]),
                 "n_mapped_cells": 0,
                 "has_cond_vec": bool(has_cv),
-                "n_train_genes": int(len(tr_cols)),
+                "n_train_genes": len(tr_cols),
                 "n_val_genes": int((sp_arr == 1).sum()),
                 "mu": mu,
                 "sd": sd,
@@ -2021,8 +2015,8 @@ def _pack_single_cell_pert_corpora(
             "species": osp,
             "species_id": SP_TO_ID[osp],
             "n_rows": int(Z_f16.shape[0]),
-            "n_train": int(len(tr_pos)),
-            "n_val": int(len(va_pos)),
+            "n_train": len(tr_pos),
+            "n_val": len(va_pos),
             "n_cols": int(Z_f16.shape[1]),
             "n_mapped_cells": int((cidx_arr > 0).sum()),
             "has_disp": True,
@@ -2307,7 +2301,7 @@ def _pack_pert_epi_triples(
             "base_mode": base_mode,
             "n_train": int(tr_m.sum()),
             "n_val": int((spl_arr == 1).sum()),
-            "n_cols": int(len(col_gids_arr)),
+            "n_cols": len(col_gids_arr),
             "sd": sd,
         })
     return epi_meta
@@ -2412,10 +2406,8 @@ def _build_evoatlas_bridge_and_features(
         ia = uid_to_gi.get(ua) if sa in SP_TO_ID else None
         ib = uid_to_gi.get(ub) if sb in SP_TO_ID else None
         if ia is not None and ib is not None:
-            if base_gs[ib] > eff_splits[ia]:
-                eff_splits[ia] = base_gs[ib]
-            if base_gs[ia] > eff_splits[ib]:
-                eff_splits[ib] = base_gs[ia]
+            eff_splits[ia] = max(eff_splits[ia], base_gs[ib])
+            eff_splits[ib] = max(eff_splits[ib], base_gs[ia])
             if sa != sb:
                 slb_best_tmp.setdefault((ia, sb), []).append((nm_i, id_f, ib))
                 slb_best_tmp.setdefault((ib, sa), []).append((nm_i, id_f, ia))
@@ -2569,14 +2561,10 @@ def _build_evoatlas_bridge_and_features(
         if w_f > 0.0:
             is_ohnolog[ia] = 1.0
             is_ohnolog[ib] = 1.0
-        if oh_v > ohnolog_level_arr[ia]:
-            ohnolog_level_arr[ia] = oh_v
-        if oh_v > ohnolog_level_arr[ib]:
-            ohnolog_level_arr[ib] = oh_v
-        if id_v > max_para_id_arr[ia]:
-            max_para_id_arr[ia] = id_v
-        if id_v > max_para_id_arr[ib]:
-            max_para_id_arr[ib] = id_v
+        ohnolog_level_arr[ia] = max(ohnolog_level_arr[ia], oh_v)
+        ohnolog_level_arr[ib] = max(ohnolog_level_arr[ib], oh_v)
+        max_para_id_arr[ia] = max(max_para_id_arr[ia], id_v)
+        max_para_id_arr[ib] = max(max_para_id_arr[ib], id_v)
         if age_m is not None and math.isfinite(age_m) and age_m > 0:
             la_age = math.log1p(float(age_m))
             min_dup_age_arr[ia] = min(min_dup_age_arr[ia], la_age) if dup_age_cov[ia] > 0.5 else la_age
@@ -3270,7 +3258,7 @@ def _pack_evoatlas_viab_corpora(
             "n_contexts": int(blk_f16.shape[0]),
             "n_mapped_cells": 0,
             "has_cond_vec": bool(has_cv),
-            "n_train_genes": int(len(tr_cols)),
+            "n_train_genes": len(tr_cols),
             "n_val_genes": int((sp_arr == 1).sum()),
             "mu": mu,
             "sd": sd,
@@ -3620,7 +3608,7 @@ def _build_evo_subgraphs(
     )
     return {
         "n_cohorts": len(sg_cids_l),
-        "n_tiles": int(len(tile_genes_arr)),
+        "n_tiles": len(tile_genes_arr),
         "tot_tile_edges": int(tot_flat_edges),
         "median_edges_per_tile": float(np.median(ecount_arr)),
         "mean_edges_per_tile": round(float(np.mean(ecount_arr)), 1),
@@ -4325,12 +4313,10 @@ def build_principia_cache(force: bool = False) -> Path:
     ensure_data_links()
     meta_path = CACHE_DIR / "meta.json"
     if meta_path.exists() and not force:
-        try:
-            meta = json.loads(meta_path.read_text())
-            if meta.get("version") == CACHE_VERSION:
-                return CACHE_DIR
-        except Exception:
-            pass
+        # A failed read must not trigger deletion of an existing cache.
+        meta = json.loads(meta_path.read_text())
+        if meta["version"] == CACHE_VERSION:
+            return CACHE_DIR
 
     t0 = time.perf_counter()
     if CACHE_DIR.exists():
@@ -4404,7 +4390,7 @@ def build_principia_cache(force: bool = False) -> Path:
                         gene_set.add((osp, g))
 
     for vname, sp_hint in VIAB_CORPORA:
-        vp = out_dir / (vname[:-5] if vname.endswith("_cond") else vname)
+        vp = out_dir / (vname.removesuffix("_cond"))
         if not (vp / "X.npy").exists():
             continue
         var = pl.read_parquet(vp / "var.parquet")
@@ -4613,10 +4599,8 @@ def build_principia_cache(force: bool = False) -> Path:
         for (a, b), w in merged_para.items():
             ia, ib = g2local.get(a), g2local.get(b)
             if ia is not None and ib is not None:
-                if w > max_para[ia]:
-                    max_para[ia] = w
-                if w > max_para[ib]:
-                    max_para[ib] = w
+                max_para[ia] = max(max_para[ia], w)
+                max_para[ib] = max(max_para[ib], w)
         deg_feats[sp_idx] = np.stack([deg_ppi, deg_str, deg_par, deg_go, deg_cpx, max_para], axis=1)
 
     d_mu = deg_feats[fit_mask].mean(axis=0)
@@ -4952,7 +4936,7 @@ def build_principia_cache(force: bool = False) -> Path:
         )
         pert_meta.append({
             "name": cname, "corpus_id": cid, "species": osp, "species_id": SP_TO_ID[osp],
-            "n_rows": int(n_r), "n_train": int(len(tr_pos)), "n_val": int(len(va_pos)),
+            "n_rows": int(n_r), "n_train": len(tr_pos), "n_val": len(va_pos),
             "n_cols": int(n_c), "n_mapped_cells": int((row_cidxs_arr > 0).sum()),
             "has_disp": False, "mu": c_mu, "sd": c_sd,
         })
@@ -5128,7 +5112,7 @@ def build_principia_cache(force: bool = False) -> Path:
             "name": vname, "viab_id": vid_cur, "species": vsp, "species_id": SP_TO_ID[vsp],
             "n_contexts": int(blk_f16.shape[0]), "n_mapped_cells": int((row_cidxs > 0).sum()),
             "has_cond_vec": bool(has_cv),
-            "n_train_genes": int(len(tr_cols)), "n_val_genes": int((col_splits_arr == 1).sum()),
+            "n_train_genes": len(tr_cols), "n_val_genes": int((col_splits_arr == 1).sum()),
             "mu": v_mu, "sd": v_sd,
         })
         tot_v_entries += blk_f16.size
@@ -6461,9 +6445,8 @@ class PrincipiaUniverse:
             if expanded_only:
                 if cid_i < N_LEGACY_EVO_COHORTS:
                     continue
-            elif legacy_only:
-                if cid_i >= N_LEGACY_EVO_COHORTS:
-                    continue
+            elif legacy_only and cid_i >= N_LEGACY_EVO_COHORTS:
+                continue
             valid.append(i)
         if not valid:
             return []

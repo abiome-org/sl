@@ -1,0 +1,124 @@
+{
+  "split": "xkingdom_target_val",
+  "headline": {
+    "sl_score": 0.4408094999507179,
+    "pathway": 0.49411899990143576,
+    "polarity": 0.3875,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.500830518018018,
+    "mf_auroc": 0.500830518018018,
+    "auprc": 0.00801993661923754,
+    "lift_1pct": 0.0,
+    "spearman": 0.06730713445392651,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.4408094999507179,
+      "pathway": 0.49411899990143576,
+      "quad_acc": 0.6896551724137931,
+      "anchor_auroc": 0.4544893625329797,
+      "polarity": 0.3875,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.500830518018018,
+      "mf_auroc": 0.500830518018018,
+      "auprc": 0.00801993661923754,
+      "lift_1pct": 0.0,
+      "spearman": 0.06730713445392651,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 24,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 2984,
+      "pos": 24,
+      "pathway": 0.49411899990143576,
+      "quad_acc": 0.6896551724137931,
+      "anchor_auroc": 0.4544893625329797,
+      "n_quads": 29,
+      "n_anchors": 28,
+      "path_pos": 22,
+      "polarity": 0.3875,
+      "pol_pos": 10,
+      "paralog": null,
+      "para_pos": 2,
+      "auroc": 0.500830518018018,
+      "mf_auroc": 0.500830518018018,
+      "auprc": 0.00801993661923754,
+      "lift_1pct": 0.0,
+      "spearman": 0.06730713445392651
+    }
+  },
+  "paralog_sensitivity": {},
+  "fit": {
+    "run": 1089,
+    "seeds": [
+      42,
+      101
+    ],
+    "prediction_aggregation": "mean_raw_float64",
+    "calibration_rows": 0,
+    "depmap_profile_sha256": "c465125584cb3de87977095d1a042ec664ee2024b49762afe4c9f637872bc657",
+    "depmap_genes": 18428,
+    "population": {
+      "xkingdom": {
+        "row_pred_sha256": "b022fcb47d4650a8a4cf1496c914bfa0233782d222524fbe419acb762bb0d040",
+        "fit_rows": 2126898,
+        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "rows": 2994,
+        "per_seed": {
+          "encoder_params": 68096,
+          "core_params": 84066,
+          "head_params": 98212,
+          "peak_vram_gb": 0
+        },
+        "ensemble": {
+          "encoder_params": 136192,
+          "core_params": 168132,
+          "head_params": 196424,
+          "peak_vram_gb": 0
+        }
+      }
+    }
+  },
+  "name": "tahoe_pie",
+  "track": "xkingdom",
+  "uses_text_fm": true,
+  "family": "Perturbation FM + Perceiver-IO",
+  "year": "2025-26",
+  "paper": "",
+  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+}

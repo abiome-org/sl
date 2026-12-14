@@ -1,0 +1,153 @@
+{
+  "split": "xkingdom_target_val",
+  "headline": {
+    "sl_score": 0.6531208589326587,
+    "pathway": 0.6104083845319841,
+    "polarity": 0.6958333333333333,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.6293918918918919,
+    "mf_auroc": 0.6293918918918919,
+    "auprc": 0.017560855753112916,
+    "lift_1pct": 4.144444444444444,
+    "spearman": -0.028444524553261255,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4",
+    "auroc_ci95": [
+      0.4050428514809384,
+      0.7701972499703932
+    ],
+    "sl_score_ci95": [
+      0.38385388329011255,
+      0.8202918459040871
+    ],
+    "pathway_ci95": [
+      0.36890105766813397,
+      0.7684225754890572
+    ],
+    "polarity_ci95": [
+      0.3856493506493507,
+      0.9659612775284417
+    ]
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.6531208589326587,
+      "pathway": 0.6104083845319841,
+      "quad_acc": 0.5517241379310345,
+      "anchor_auroc": 0.5757807457632044,
+      "polarity": 0.6958333333333333,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.6293918918918919,
+      "mf_auroc": 0.6293918918918919,
+      "auprc": 0.017560855753112916,
+      "lift_1pct": 4.144444444444444,
+      "spearman": -0.028444524553261255,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 24,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 2984,
+      "pos": 24,
+      "pathway": 0.6104083845319841,
+      "quad_acc": 0.5517241379310345,
+      "anchor_auroc": 0.5757807457632044,
+      "n_quads": 29,
+      "n_anchors": 28,
+      "path_pos": 22,
+      "polarity": 0.6958333333333333,
+      "pol_pos": 10,
+      "paralog": null,
+      "para_pos": 2,
+      "auroc": 0.6293918918918919,
+      "mf_auroc": 0.6293918918918919,
+      "auprc": 0.017560855753112916,
+      "lift_1pct": 4.144444444444444,
+      "spearman": -0.028444524553261255
+    }
+  },
+  "paralog_sensitivity": {},
+  "bootstrap_weighting": "endpoints",
+  "bootstrap_axis_counts": {
+    "pathway": 193,
+    "polarity": 131,
+    "context": 0,
+    "paralog": 0
+  },
+  "fit": {
+    "stage": "contrast",
+    "size": "m",
+    "seed": 101,
+    "exclude_species": [],
+    "encoder_params": 4316496,
+    "core_params": 54874370,
+    "head_params": 0,
+    "peak_vram_gb": 3.305,
+    "inference_depth": 4,
+    "inference_slots": 32,
+    "track": "xkingdom",
+    "contrast_config": {
+      "steps": 600,
+      "batch_size": 256,
+      "depth": 4,
+      "slots": null,
+      "core_lr": 5e-05,
+      "encoder_lr": 7e-05,
+      "modality_lr": 3e-05,
+      "potential_lr": null,
+      "context_lr": null,
+      "l2sp_weight": 2.0,
+      "ema_decay": 0.985,
+      "modality_dropout": 0.3,
+      "cross_clade_dropout": 0.45,
+      "op_dropout": 0.12,
+      "random_init": null,
+      "crossed_context": true,
+      "balance_repeats": true,
+      "trajectory_loss": true,
+      "adapt_encoder": true,
+      "adapt_modalities": true,
+      "grad_checkpoint": true,
+      "accumulation": 1
+    }
+  },
+  "name": "principia_m",
+  "track": "xkingdom",
+  "uses_text_fm": false,
+  "family": "Principia",
+  "year": "",
+  "paper": "",
+  "notes": ""
+}

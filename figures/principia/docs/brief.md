@@ -1,5 +1,7 @@
 # Brief — Principia Architecture Schematic
 
+> This document describes the archived particle-based schematic. For the current model, see [Principia architecture](facts.md).
+
 - **Mode:** `design` (redoing the user's rough draft architecture diagram into a publication-quality Nature-style schematic grounded strictly in the actual `/home/abiome/projects/sl` codebase on disk).
 - **Format:** `journal` (Nature double-column width: `183 mm × 137 mm`, two stacked full-width panels so labels are 6–7 pt).
 - **Audience:** Computational biology and machine learning readers (Nature / Nature Methods / ICML / NeurIPS cross-disciplinary audience).

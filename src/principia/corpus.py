@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -21,17 +22,35 @@ import pyarrow.parquet as pq
 import torch
 from scipy import sparse
 
-from .blocklist import assert_path_allowed, assert_train_orthogroups_only
+from sl.data import DATA_DIR as _DATA
 
-_ROOT = Path(__file__).resolve().parents[2]
-_DATA = _ROOT / "data"
-DATA_V2_DIR = _DATA / "principia_v2"
-_PROJECTS = Path(os.environ.get("UR_PROJECT", _ROOT)).resolve().parent
+from .blocklist import assert_path_allowed, assert_train_orthogroups_only
+from .cell import CellProfiles
+
+
+def fitness_rows(name: str, obs: pl.DataFrame) -> np.ndarray:
+    if name in ("yeastphenome_haphom", "yeastphenome_het"):
+        # Do not count the same chemical screen twice, mix growth with
+        # morphology, or include the conditional genetic-interaction study.
+        selected = (pl.col("phenotype").str.starts_with("growth")
+                    & ~pl.col("study").is_in(["Costanzo 2021", "Hillenmeyer 2008"])
+                    & ~pl.col("conditionset").str.contains("(?i)expression of"))
+    elif name == "hillenmeyer2008_chemgen":
+        selected = pl.col("pool") == "hom"
+    else:
+        return np.arange(len(obs))
+    return obs.with_row_index().filter(selected)["index"].to_numpy()
+
+
+_CORPUS_ROOT = _DATA / "principia_v2_canonical"
+DATA_V2_DIR = _CORPUS_ROOT / "base"
+_PROJECTS = Path(os.environ.get("UR_PROJECT", _DATA.parent)).resolve().parent
 _EVO = _PROJECTS / "evoatlas/data"
 _MIRROR = _PROJECTS / "slp/data"
 _SPECIES = ("human", "scer", "spom", "bsub", "cele", "dmel", "mmus")
 _SPLIT = {"train": 0, "val": 1, "test": 2}
-_FORMAT = 1
+_FORMAT = 2
+_FIT_POLICY = "canonical SLB split 0 and effective split 0 across all explicit gene aliases"
 _TOP = 256
 _NEG_POOL = 512
 _CLADES = ("toga2_mammals", "toga2_birds", "toga2_pondturtle", "y1000")
@@ -49,8 +68,8 @@ _SIDECAR_EVO_CLADES = {
 }
 # The trainer draws fixed-shape 64-gene tiles, so a sidecar clade must fill one.
 _SIDECAR_MIN_POOL = 64
-EVO_SIDECAR_DIR = _DATA / "principia_v2_evo_sidecar"
-PHYS_SIDECAR_DIR = _DATA / "principia_v2_phys_sidecar"
+EVO_SIDECAR_DIR = _CORPUS_ROOT / "evo"
+PHYS_SIDECAR_DIR = _CORPUS_ROOT / "physical"
 # Physical-interactome node embeddings (node2vec + spectral) from raw experimental PPI.
 _PHYS_EMB = {"ppi_phys": "ppi_phys_emb_v3", "string_safe": "string_safe_emb_v3"}
 # Pan-species raw expression atlases; the fixed-size profile column carries per-condition
@@ -234,7 +253,6 @@ class SomaticTileBatch:
     tile_idx: torch.Tensor
     target_logodds: torch.Tensor
     pair_weight: torch.Tensor
-    cis_dist_mb: torch.Tensor
 
 
 @dataclass
@@ -248,11 +266,15 @@ class EvoTileBatch:
     pair_i: torch.Tensor
     pair_j: torch.Tensor
     cond_dw_target: torch.Tensor
-    cond_dw_mask: torch.Tensor
+    cond_dw_support: torch.Tensor
     onset_coloss_target: torch.Tensor
     onset_coloss_mask: torch.Tensor
     masked_clade: str
     masked_branch_idx: torch.Tensor
+
+    @property
+    def cond_dw_mask(self) -> torch.Tensor:
+        return self.cond_dw_support.sum(-1) > 0
 
 
 def _key(species, gene):
@@ -280,8 +302,7 @@ def _arrays(path: Path) -> dict[str, np.ndarray]:
     return {key: value.numpy() for key, value in _load(path).items()}
 
 
-def _standardize(x: np.ndarray, fit: np.ndarray, *, missing: float = 0.0):
-    """Fit per column from the supplied split-zero rows; mask columns with no fit observations."""
+def _column_units(x: np.ndarray, fit: np.ndarray):
     sample = x[fit].astype(np.float32, copy=False)
     if not len(sample):
         raise ValueError("No split-0 genes for standardization")
@@ -292,14 +313,20 @@ def _standardize(x: np.ndarray, fit: np.ndarray, *, missing: float = 0.0):
     var = (np.square(sample - mu, where=valid, out=np.zeros_like(sample))).sum(0, dtype=np.float64) / n.clip(1)
     sd = np.sqrt(var)
     sd[sd < 1e-6] = 1
+    return mu.astype(np.float32), sd.astype(np.float32), n.astype(np.int32)
+
+
+def _standardize(x: np.ndarray, fit: np.ndarray, *, missing: float = 0.0):
+    """Fit per column from the supplied split-zero rows and mask unsupported columns."""
+    mu, sd, n = _column_units(x, fit)
     out = x.astype(np.float32, copy=True)
     invalid = ~np.isfinite(out)
-    out -= mu.astype(np.float32)
-    out /= sd.astype(np.float32)
+    out -= mu
+    out /= sd
     np.clip(out, -65504, 65504, out=out)
     out[invalid] = missing
     out[:, n == 0] = missing
-    return out, mu.astype(np.float32), sd.astype(np.float32), n.astype(np.int32)
+    return out, mu, sd, n
 
 
 def _select_readouts(x, rows: np.ndarray, cols: np.ndarray, gids: np.ndarray):
@@ -402,10 +429,33 @@ class _Builder:
                 raise ValueError(f"Frozen gene split mismatch for {s}:{g}")
             expected[idx] = self.gene_split[idx] = _SPLIT[split]
         self.eff_split = np.maximum(eff, expected)
-        self.train_mask = (self.gene_split == 0) & (self.eff_split == 0)
-        self.alias = {}
         self.annotations = self.read(_DATA / "features/genes.parquet", ["species", "gene_id", "symbol", "ens_id",
                                                                           "alias_of", "chrom", "start", "end"])
+        # A registered alias can have its own orthogroup. Collapse explicit
+        # identities before any fit or graph construction. Symbols alone are
+        # ambiguous and cannot override an existing identifier.
+        redirects = {}
+        for s, name, target in self.annotations.select("species", "gene_id", "alias_of").drop_nulls().iter_rows():
+            alias, canonical = _key(s, name), _key(s, target)
+            if alias != canonical and redirects.setdefault(alias, canonical) != canonical:
+                raise ValueError(f"Ambiguous canonical gene for {alias}")
+        if redirects.keys() & set(redirects.values()):
+            raise ValueError("Expected a direct canonical target for every gene alias")
+        eligible = (self.gene_split == 0) & (self.eff_split == 0)
+        for alias, canonical in redirects.items():
+            i, j = self.gid[alias], self.gid[canonical]
+            self.gene_split[j] = max(self.gene_split[i], self.gene_split[j])
+            self.eff_split[j] = max(self.eff_split[i], self.eff_split[j])
+        keep = np.array([key not in redirects for key in keys])
+        keys = [key for key in keys if key not in redirects]
+        self.gid = {key: i for i, key in enumerate(keys)}
+        self.gene_species = self.gene_species[keep]
+        self.gene_split = self.gene_split[keep]
+        self.eff_split = self.eff_split[keep]
+        self.train_mask = (self.gene_split == 0) & (self.eff_split == 0)
+        self.audit["canonical_aliases"] = len(redirects)
+        self.audit["held_out_by_alias"] = int((eligible[keep] & ~self.train_mask).sum())
+        self.alias = {k: self.gid[v] for k, v in redirects.items()}
         candidates: dict[str, set[int]] = defaultdict(set)
         for s, name, symbol, ens, canonical in self.annotations.select(
             "species", "gene_id", "symbol", "ens_id", "alias_of",
@@ -417,7 +467,7 @@ class _Builder:
                         candidates[_key(s, alias)].add(idx)
         for alias, idxs in candidates.items():
             if len(idxs) == 1:
-                self.alias[alias] = next(iter(idxs))
+                self.alias.setdefault(alias, next(iter(idxs)))
         _save(self.out / "genes.pt", gene_split=self.gene_split, gene_species=self.gene_species,
               eff_split=self.eff_split)
         self.meta["gene_keys"] = keys
@@ -532,16 +582,8 @@ class _Builder:
             ).to_numpy(), columns=columns)
 
     def build_cells(self) -> None:
-        ccle = _DATA / "evo/ccle_depmap"
-        ccle_units = self.read(ccle / "units.parquet", ["unit"])["unit"].to_list()
-        ccle_genes = self.read(ccle / "genes.parquet", ["gene"])["gene"].to_list()
-        mut = sparse.load_npz(self.source(ccle / "inact.npz")).tocsr()
-        if mut.shape != (len(ccle_units), len(ccle_genes)):
-            raise ValueError("CCLE inactivation axes do not match their annotations")
         with np.load(self.source(_DATA / "x0_human.npz")) as z:
             ids = z["ids"].tolist()
-            exp, cn = z["expression_values"], z["copy_number_values"]
-            exp_genes, cn_genes = z["expression_genes"].tolist(), z["copy_number_genes"].tolist()
         if len(set(ids)) != len(ids):
             raise ValueError("Duplicate cell IDs in x0_human")
         self.cell_idx = {_cell_key(cell): i for i, cell in enumerate(ids)}
@@ -556,32 +598,7 @@ class _Builder:
         for alias, idxs in aliases.items():
             if len(idxs) == 1:
                 self.cell_idx.setdefault(alias, next(iter(idxs)))
-        axes = {"expr": exp_genes, "cn": cn_genes, "mut": ccle_genes}
-        maps, fit_meta, normalized = [], {}, []
-        for name, values in (("expr", exp), ("cn", cn)):
-            gids = self.map(["human"] * len(axes[name]), axes[name])
-            fit = self.train(gids)
-            self.check_targets(f"fit/cell_{name}", np.unique(gids[fit]))
-            x, mean, scale, n = _standardize(values.T, fit, missing=np.nan)
-            fit_meta.update({f"{name}_mean": mean, f"{name}_scale": scale, f"{name}_fit_counts": n})
-            normalized.append(x.T.astype(np.float16))
-            if name == "expr":
-                # Split-zero columns have their own baseline; other genes use the train mean.
-                # The row-wise z transform is already calibrated only on the train columns.
-                base = np.zeros(len(gids), dtype=np.float32)
-                count = np.isfinite(x[fit]).sum(1)
-                base[fit] = np.nansum(x[fit], axis=1) / count.clip(1)
-                fit_meta["expr_baseline"] = base
-            maps.append(self.inverse(gids))
-        ccle_lookup = {unit: ri for ri, unit in enumerate(ccle_units)}
-        ci = np.asarray([ccle_lookup.get(cell, -1) for cell in ids])
-        inact = np.full((len(ids), len(ccle_genes)), np.nan, dtype=np.float16)
-        inact[ci >= 0] = mut[ci[ci >= 0]].toarray().astype(bool)
-        merged = np.concatenate([*normalized, inact], axis=1)
-        maps.append(self.inverse(self.map(["human"] * len(ccle_genes), ccle_genes)))
-        _save(self.out / "cells.pt", values=merged, expr_index=maps[0], cn_index=maps[1], mut_index=maps[2], **fit_meta)
-        self.meta["cells"] = {"ids": ids, "aliases": self.cell_idx, "axes": axes, "shape": list(merged.shape),
-                              "mutation_cells": int((ci >= 0).sum())}
+        self.meta["cells"] = {"ids": ids, "aliases": self.cell_idx}
 
     def inverse(self, gids: np.ndarray) -> np.ndarray:
         out = np.full(len(self.gid), -1, dtype=np.int32)
@@ -645,7 +662,8 @@ class _Builder:
                 # The Costanzo conditional panels also contain derived interaction scores.
                 rows = np.flatnonzero(obs["is_reference"].fill_null(False).to_numpy())
             else:
-                rows = np.arange(len(obs))
+                rows = fitness_rows(name, obs)
+            self.audit.setdefault("viability_excluded_rows", {})[name] = len(obs) - len(rows)
             values = x[np.ix_(rows, cols)]
             valid = np.isfinite(values)
             cells = (obs["ModelID"] if "ModelID" in obs.columns else obs["cell"]).to_list()
@@ -799,8 +817,8 @@ class _Builder:
             "other_genes": len(background), "directed_train_targets": int(usable.sum()), **meta,
         }
 
-        # The omega cache masks cis pairs. Keep an independent TCGA inactivation
-        # channel so the model sees measured cis associations, not synthetic zeroes.
+        # The stored TCGA shard is named for its source. Both samplers
+        # restrict training pairs to genes on different chromosomes.
         units = self.read(src / "units.parquet", ["cohort"])["cohort"].to_list()
         inact = sparse.load_npz(self.source(src / "inact.npz")).tocsc()
         if inact.shape != (len(units), len(coords)):
@@ -833,8 +851,8 @@ class _Builder:
         self.meta["shards"] = {p.name: p.stat().st_size for p in sorted(self.out.glob("*.pt"))}
         self.audit["source_paths"] = sorted(map(str, self.sources))
         self.audit["source_mirrors"] = {str(p): str(r) for p, r in sorted(self.sources.items()) if p != r}
-        self.audit["supervision_policy"] = "frozen SLB split == 0 and legacy effective split == 0"
-        self.audit["fit_policy"] = "frozen SLB split == 0 and legacy effective split == 0"
+        self.audit["supervision_policy"] = _FIT_POLICY
+        self.audit["fit_policy"] = _FIT_POLICY
         self.audit["held_out_supervision_gene_ids"] = 0
         self.audit["read_slb_pair_files_at_build"] = False
         self.audit["excluded_sources"] = {
@@ -853,8 +871,23 @@ def _evo_train_views(d: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
             for k in ("rate", "post_b", "present", "onset_b", "atrisk_b", "coloss_prob")}
 
 
+def _conditional_rate(lost, present, observed, rates):
+    """Rows index the lost gene, columns the gene whose rate was measured."""
+    n_lost, n_present = lost @ observed.T, present @ observed.T
+    effect = (lost @ rates.T) / n_lost.clip(1) - (present @ rates.T) / n_present.clip(1)
+    valid = (n_lost >= 2) & (n_present >= 2)
+    support = n_lost * n_present / (n_lost + n_present).clip(1)
+    return effect, np.where(valid, support, 0)
+
+
+def _directional_rates(effect, support, i, j):
+    weights = np.stack((support[i, j], support[j, i]), axis=1)
+    target = np.stack((effect[i, j], effect[j, i]), axis=1)
+    return np.where(weights > 0, target, 0), weights
+
+
 def _coloss_null(onset, at_risk, length) -> np.ndarray:
-    """Fit the EvoAtlas branch-burden null on eligible genes, once at build time."""
+    """Fit the branch-burden null for the supplied pool, including each supervision partition."""
     o, a = onset.astype(np.float32), at_risk.astype(np.float32)
     length = np.maximum(length, 1e-6)
     br_count, gene_count = o.sum(1), o.sum(0)
@@ -889,6 +922,21 @@ def _batch(cls, device, **arrays):
         k: torch.from_numpy(np.ascontiguousarray(a)).to(device) if isinstance(a, np.ndarray) else a
         for k, a in arrays.items()
     })
+
+
+def _sqrt_prob(counts):
+    weights = np.sqrt(counts)
+    return weights / weights.sum()
+
+
+def _pair_uniform(a, b, seed):
+    """Order-independent SplitMix64 hash, shared by observed edges and sampled nonedges."""
+    lo = np.minimum(a, b).astype(np.uint64)
+    hi = np.maximum(a, b).astype(np.uint64)
+    x = ((lo << 32) | hi) + np.uint64(seed % (1 << 64)) + np.uint64(0x9E3779B97F4A7C15)
+    x = (x ^ (x >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
+    x = (x ^ (x >> 27)) * np.uint64(0x94D049BB133111EB)
+    return ((x ^ (x >> 31)) >> 11).astype(np.float64) * 2.0 ** -53
 
 
 class PureBioStore:
@@ -927,7 +975,9 @@ class PureBioStore:
 
     @classmethod
     def load(cls, data_dir: Path = DATA_V2_DIR, device: str | torch.device = "cpu",
-             sidecar_dir: Path | None = None, phys_dir: Path | None = None) -> PureBioStore:
+             sidecar_dir: Path | None = None, phys_dir: Path | None = None,
+             exclude_species: tuple[str, ...] | list[str] = (), use_scfm: bool = True,
+             evaluation: bool = False) -> PureBioStore:
         self = cls()
         root = Path(data_dir)
         manifest_path = root / "manifest.json"
@@ -939,8 +989,11 @@ class PureBioStore:
         if directory and not re.fullmatch(r"generation-[a-z0-9_]+", directory):
             raise ValueError("Invalid Principia v2 shard directory")
         root = root / directory
+        self.shard_root = root
         self.device = torch.device(device)
         self._random = np.random.default_rng()
+        self._pair_partition = None
+        self.held_out = False
         z = _load(root / "genes.pt")
         self.gene_keys = meta["gene_keys"]
         self.gene_to_idx = {key: i for i, key in enumerate(self.gene_keys)}
@@ -953,29 +1006,26 @@ class PureBioStore:
         self.gene_species = z["gene_species"].to(self.device)
         self.gene_split = z["gene_split"].to(self.device)
         self.n_cohorts = len(meta["cohorts"])
+        self.excluded_species = tuple(sorted(set(exclude_species)))
+        self.evaluation = evaluation
+        unknown = set(self.excluded_species) - set(self.species_names)
+        if unknown:
+            raise ValueError(f"Unknown species in exclusion: {unknown}")
+        self._allowed = ~np.isin(self._species, [self.species_names.index(s) for s in self.excluded_species])
+        self._fit = self._allowed & (self._split == 0) & (self._eff_split == 0)
         self.modalities = {}
         self._evo_rate = {}
-        for name, m in meta["modalities"].items():
-            t = _load(root / f"mod_{name}.pt")
-            self.modalities[name] = ModalityTable(name, m["group"], m["clade"],
-                                                  t["gene_to_row"].to(self.device), t["values"].to(self.device))
-            if m["group"] == "evo_branch":
-                self._evo_rate[m["clade"]] = (t["gene_to_row"].numpy(), t["values"].numpy())
-        self._cells = _load(root / "cells.pt")
-        self.n_cells, self.cell_omics_dim = self._cells["values"].shape
-        self._cell_lookup = meta["cells"]["aliases"]
-        self._cell_offsets = (
-            len(meta["cells"]["axes"]["expr"]),
-            len(meta["cells"]["axes"]["expr"]) + len(meta["cells"]["axes"]["cn"]),
-        )
-        self._hours = [(m, _arrays(root / f"hours_{name}.pt")) for name, m in meta["hours"].items()]
+        self._dropped = []
+        self._raw_fits = {}
+        self._load_modalities(root, meta["modalities"], use_scfm)
+        self._hours = []
         self._viab = []
-        for name, m in meta["viability"].items():
-            t = _arrays(root / f"viab_{name}.pt")
-            valid = np.flatnonzero(np.isfinite(t["values"]).ravel()).astype(np.int32)
-            if valid.size:
-                self._viab.append((m["cohort_id"], t, valid))
-        self._evo = {clade: _arrays(root / f"evo_{clade}.pt") for clade in meta["evo"]}
+        self._load_cohorts(root, meta)
+        self._evo = {}
+        self._branch_audit = {}
+        for clade, m in meta["evo"].items():
+            if self._clade_allowed(clade, m):
+                self._evo[clade] = _arrays(root / f"evo_{clade}.pt")
         self._evo_train = {clade: _evo_train_views(d) for clade, d in self._evo.items()}
         self.n_branches_by_clade = {clade: m["shape"][0] for clade, m in meta["evo"].items()}
         self.sidecar_clades = frozenset()
@@ -985,6 +1035,7 @@ class PureBioStore:
         self._ppi_pools = None
         self._ppi_edges = None
         self._ppi_neighbors = None
+        self._paralog_pairs = np.empty(0, dtype=np.int64)
         self._pool_relation: dict[str, int] = {}
         self.relation_names = ("physical",)
         self.phys_sidecar_digest = None
@@ -999,10 +1050,12 @@ class PureBioStore:
             for clade, m in sidecar["clades"].items():
                 if clade in self._evo:
                     raise ValueError(f"Sidecar clade {clade!r} collides with the base store")
-                self._evo[clade] = shard = _arrays(sidecar_dir / f"evo_{clade}.pt")
-                self._evo_train[clade] = _evo_train_views(shard)
                 self.n_branches_by_clade[clade] = m["shape"][0]
                 self._sidecar_meta[clade] = m
+                if not self._clade_allowed(clade, m):
+                    continue
+                self._evo[clade] = shard = _arrays(sidecar_dir / f"evo_{clade}.pt")
+                self._evo_train[clade] = _evo_train_views(shard)
             self.sidecar_clades = frozenset(sidecar["clades"])
             self.sidecar_digest = hashlib.sha256(json.dumps(sidecar, sort_keys=True).encode()).hexdigest()
             self.sidecar_dir = str(sidecar_dir.resolve())
@@ -1018,16 +1071,18 @@ class PureBioStore:
                 base_digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).hexdigest()
                 if phys["base_manifest_sha256"] != base_digest:
                     raise ValueError("The full-data sidecar was built against a different base store")
-            for name, m in phys["modalities"].items():
-                if name in self.modalities:
-                    raise ValueError(f"Phys sidecar modality {name!r} collides with the base store")
-                t = _load(phys_dir / f"mod_{name}.pt")
-                self.modalities[name] = ModalityTable(
-                    name, m["group"], m["clade"],
-                    t["gene_to_row"].to(self.device), t["values"].to(self.device))
+            self._load_modalities(phys_dir, phys["modalities"], use_scfm)
             e = _arrays(phys_dir / "ppi_edges.pt")
             self.relation_names = tuple(phys.get("relations", ("physical",)))
+            if self.excluded_species:
+                keep = ~np.isin(e["species"], [self.species_names.index(s) for s in self.excluded_species])
+                e = {key: value[keep] for key, value in e.items()}
+                if not (self._fit[e["a"]].all() and self._fit[e["b"]].all()):
+                    raise ValueError("Invalid species or split in relation endpoints")
             relation = e.get("relation", np.zeros(len(e["a"]), dtype=np.int8))
+            paralog = relation == 1
+            a, b = e["a"][paralog].astype(np.int64), e["b"][paralog].astype(np.int64)
+            self._paralog_pairs = np.unique(np.minimum(a, b) * self.n_genes + np.maximum(a, b))
             pools: dict[str, np.ndarray] = {}
             edges: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
             for r, rel in enumerate(self.relation_names):
@@ -1052,23 +1107,295 @@ class PureBioStore:
             self.phys_sidecar_digest = hashlib.sha256(json.dumps(phys, sort_keys=True).encode()).hexdigest()
             self.phys_sidecar_dir = str(phys_dir.resolve())
         self.n_relations = len(self.relation_names)
-        self._pancan = _arrays(root / "somatic_pancan.pt")
-        self._cis = _arrays(root / "somatic_cis.pt")
-        self._trans_chr = self._pancan["chrom"][self._cis["genes"]]
-        self._trans_strata = self._tcga_strata(self._cis)
-        # Co-inactivation cohorts: (pool key, cohort ID, genes, chromosome codes, strata);
-        # the base TCGA cohort is first, full-data tumor and population cohorts follow.
-        self._trans = [("somatic_trans", self.manifest["somatic"]["tcga_cis"]["cohort_id"],
-                        self._cis["genes"], self._trans_chr, self._trans_strata)]
+        self._pancan_excluded = "human" in self.excluded_species
+        self._trans = []
+        if not self._pancan_excluded:
+            self._pancan = _arrays(root / "somatic_pancan.pt")
+            tcga = _arrays(root / "somatic_cis.pt")
+            self._trans.append(("somatic_trans", self.manifest["somatic"]["tcga_cis"]["cohort_id"],
+                                tcga["genes"], self._pancan["chrom"][tcga["genes"]], self._tcga_strata(tcga)))
         for name, cid, shard in self._extra_trans:
             self._trans.append((f"trans_{name}", cid, shard["genes"], shard["chrom"],
                                 _group_strata(shard["inact"], shard["group"])))
         self._neighbors = None
         self._functional = None
         self._pools = None
-        if not self._hours or not self._viab:
-            raise ValueError("Principia v2 store is missing Hours or Viability shards")
+        for clade, shard in self._evo.items():
+            if not self._fit[shard["genes"][shard["train_cols"]]].all():
+                raise ValueError(f"Invalid focal gene in {clade}")
+        self._active_evo_clades = tuple(sorted(self._evo))
+        self.cells = CellProfiles(self, _DATA, evaluation, phys["modalities"] if phys_dir is not None else {})
+        self.species_exclusion_audit = None
+        if self.excluded_species:
+            self.species_exclusion_audit = {
+                "excluded_species": list(self.excluded_species),
+                "fit_gene_counts": {sp: int((self._fit & (self._species == j)).sum())
+                                    for j, sp in enumerate(self.species_names)},
+                "dropped_modalities": self._dropped, "raw_split0_refits": self._raw_fits,
+                "kept_modalities": list(self.modalities), "branch_sources": self._branch_audit,
+                "remaining_hours": [m["cohort_id"] for m, _ in self._hours],
+                "remaining_viability": [cid for cid, _, _ in self._viab],
+                "remaining_trans": [entry[0] for entry in self._trans],
+                "remaining_ppi_pools": sorted(self._ppi_pools or {}),
+                "remaining_pheno_genes": len(self._pheno["genes"]) if self._pheno else 0,
+                "basal_profiles": len(self.cells.profiles), "human_basal_enabled": self.cells.allow_human,
+            }
         return self
+
+    def pretraining_view(self, data_fraction: float = 1.0, data_fraction_seed: int = 0,
+                         *, held_out: bool = False, tile_size: int = 64) -> PureBioStore:
+        """Share all encoder inputs and partition split-0 supervision within each source.
+
+        Reserve five percent before taking a nested prefix of the remaining observations.
+        Training and validation use separate views of the same unpartitioned store.
+        """
+        if not 0 < data_fraction <= 1 or data_fraction_seed < 0:
+            raise ValueError("Expected data_fraction in (0, 1] and a nonnegative seed")
+        if self._pair_partition is not None:
+            raise ValueError("Build supervision views from the unpartitioned store")
+        view = copy.copy(self)
+        view.held_out = held_out
+        view._neighbors = view._functional = view._ppi_neighbors = view._pools = None
+        reserve = 0.05
+
+        def select(size, source, minimum=1, validation=held_out):
+            rng = np.random.default_rng([data_fraction_seed, zlib.crc32(source.encode())])
+            order = rng.permutation(size)
+            n_eval = min(max(1, int(np.ceil(reserve * size))), max(0, size - 1))
+            count = max(minimum, int(np.ceil((size - n_eval) * data_fraction)))
+            return np.sort(order[:n_eval] if validation else order[n_eval:n_eval + count])
+
+        view._hours = []
+        for i, (meta, table) in enumerate(self._hours):
+            rows = select(len(table["target"]), f"hours/{i}")
+            if len(rows):
+                # Study probabilities depend on this partition, not on the sampled batch.
+                count = int((table["readout_genes"][rows] >= 0).sum())
+                view._hours.append((dict(meta, measured_readouts=count), dict(table, sample_rows=rows)))
+
+        view._viab = []
+        for cid, table, _ in self._viab:
+            # Selecting measured gene columns also constrains rectangular block sampling,
+            # co-essentiality neighborhoods, and the fitted cohort transform.
+            values = table["values"]
+            present = np.flatnonzero(np.isfinite(values.reshape(-1, len(table["genes"]))).any(axis=0))
+            gene_ids = np.unique(table["genes"][present])
+            chosen = gene_ids[select(len(gene_ids), f"viability/{cid}")]
+            cols = present[np.isin(table["genes"][present], chosen)]
+            if len(cols):
+                values = np.ascontiguousarray(values[..., cols])
+                measured = np.flatnonzero(np.isfinite(values).ravel()).astype(np.int32)
+                view._viab.append((cid, dict(table, genes=table["genes"][cols], values=values), measured))
+
+        if not self._pancan_excluded:
+            view._pancan = dict(self._pancan)
+            for key in ("focal", "background"):
+                pool = self._pancan[key]
+                view._pancan[key] = pool[select(len(pool), f"pancan/{key}", tile_size if key == "background" else 1)]
+        view._trans = []
+        for name, cid, pool, chrom, strata in self._trans:
+            rows = select(len(pool), name, tile_size)
+            view._trans.append((name, cid, pool[rows], chrom[rows], [v[rows] for v in strata]))
+
+        view._evo = self._evo.copy()
+        view._evo_train = self._evo_train.copy()
+        for clade in self.active_evo_clades:
+            d = self._evo[clade]
+            cols = select(len(d["train_cols"]), f"evo/{clade}", tile_size)
+            view._evo[clade] = dict(d, train_cols=d["train_cols"][cols], sample_cols=cols)
+            et = dict(self._evo_train[clade])
+            cp = et["coloss_prob"].copy()
+            cp[cols] = _coloss_null(et["onset_b"][cols].T, et["atrisk_b"][cols].T,
+                                    d["br_len"].astype(np.float32)).T
+            et["coloss_prob"] = cp
+            if clade in self._evo_rate and len(cols) >= tile_size:
+                fit = select(len(d["train_cols"]), f"evo/{clade}", tile_size, validation=False)
+                # Cached input tables were standardized before the within-source holdout.
+                # Single-rate supervision needs units estimated only from fitting columns.
+                et["rate_units"] = _column_units(et["rate"], fit)
+            view._evo_train[clade] = et
+
+        # Use the same partition of unordered pairs for positives and negatives. Thus
+        # discarded or held-out positives can never be sampled as training negatives.
+        low, high = (0., reserve) if held_out else (reserve, reserve + (1. - reserve) * data_fraction)
+        view._pair_partition = {}
+        if self._ppi_edges is not None:
+            view._ppi_edges, view._ppi_pools = {}, {}
+            for key, (a, b, weights) in self._ppi_edges.items():
+                pool = self._ppi_pools[key]
+                u = _pair_uniform(pool[a], pool[b], data_fraction_seed)
+                cutoff = high
+                if not held_out and (u >= low).any():
+                    # Keep a positive anchor for tiny nonzero fractions in a sparse relation.
+                    cutoff = max(cutoff, np.nextafter(u[u >= low].min(), 1.))
+                keep = (low <= u) & (u < cutoff)
+                if keep.any():
+                    view._pair_partition[key] = (low, cutoff, data_fraction_seed)
+                    view._ppi_edges[key] = (a[keep], b[keep], weights[keep])
+                    view._ppi_pools[key] = pool
+        if self._pheno is not None:
+            p = self._pheno
+            species = self._species[p["genes"]]
+            rows = []
+            for sp in np.unique(species):
+                pool = np.flatnonzero(species == sp)
+                rows.extend(pool[select(len(pool), f"phenotype/{sp}", tile_size)])
+            rows = np.asarray(rows, dtype=np.int64)
+            view._pheno = dict(p, genes=p["genes"][rows], label=p["label"][rows])
+        return view
+
+    @property
+    def branches_by_clade_id(self) -> tuple[int, ...]:
+        ordered = sorted((self._evo_meta(c)["clade_id"], self.n_branches_by_clade[c]) for c in self.n_branches_by_clade)
+        return tuple(count for _, count in ordered)
+
+    @property
+    def active_evo_clades(self) -> tuple[str, ...]:
+        return self._active_evo_clades
+
+    @property
+    def hours_available(self) -> bool:
+        return bool(self._hours)
+
+    @property
+    def viability_available(self) -> bool:
+        return bool(self._viab)
+
+    @property
+    def somatic_available(self) -> bool:
+        return (not self._pancan_excluded) or any(len(pool) >= 2 for _, _, pool, _, _ in self._trans)
+
+    @property
+    def evo_available(self) -> bool:
+        return bool(self._active_evo_clades)
+
+    def _clade_allowed(self, clade, meta):
+        sp = meta.get("species", "scer" if clade == "y1000" else "human")
+        if sp in self.excluded_species:
+            return False
+        if "human" not in self.excluded_species:
+            return True
+        if clade in {"y1000", "scer_wgd"}:
+            self._branch_audit[clade] = "yeast-only tree"
+            return True
+        source = meta.get("source")
+        if not source:
+            return False
+        path = _DATA / source / "units.parquet"
+        assert_path_allowed(path)
+        units = pl.read_parquet(path, columns=["taxid"])
+        if len(units) != meta["shape"][0] or units["taxid"].null_count():
+            raise ValueError(f"Unverified branch taxonomy in {clade}")
+        count = int((units["taxid"] == 9606).sum())
+        self._branch_audit[clade] = {"rows": len(units), "human_rows": count, "retained": count == 0}
+        # Derived ancestral states and null rates can depend on all tips in the source.
+        return count == 0
+
+    def _raw_modality(self, name, meta):
+        field = _FEATURES[name][1]
+        path = _DATA / f"features/{name}.parquet"
+        assert_path_allowed(path)
+        cols = [field] if field else meta["columns"]
+        species = [s for s in self.species_names if self.evaluation or s not in self.excluded_species]
+        t = pq.read_table(path, columns=["species", "gene_id", *cols], filters=[("species", "in", species)])
+        gids = np.fromiter((self.gene_to_idx.get(key, self._gene_alias.get(key, -1)) for key in
+                           (_key(s, g) for s, g in zip(t["species"].to_pylist(), t["gene_id"].to_pylist()))),
+                           np.int64, len(t))
+        keep = np.flatnonzero((gids >= 0) & (self.evaluation | self._fit[gids.clip(0)]))
+        gids, first = np.unique(gids[keep], return_index=True)
+        if field:
+            col = t[field].combine_chunks()
+            raw = col.values.to_numpy(zero_copy_only=False).reshape(len(t), -1)
+        else:
+            raw = pl.from_arrow(t.select(cols)).cast(pl.Float32).to_numpy()
+        raw = raw[keep[first]].astype(np.float32)
+        observed = np.isfinite(raw).any(1)
+        gids, raw = gids[observed], raw[observed]
+        fit = self._fit[gids]
+        self._raw_fits[name] = int(fit.sum())
+        if not fit.any():
+            return None
+        values = _standardize(raw, fit)[0].astype(np.float16)
+        rows = np.full(self.n_genes, -1, np.int32)
+        rows[gids] = np.arange(len(gids))
+        return {"gene_to_row": torch.from_numpy(rows), "values": torch.from_numpy(values)}
+
+    def _load_modalities(self, root, modalities, use_scfm):
+        for name, m in modalities.items():
+            group = m["group"]
+            has_excluded = any(m["coverage_by_species"].get(s, 0) for s in self.excluded_species)
+            if (not use_scfm and group == "scfm") or (
+                self.excluded_species and (group == "phylo" or name == "conservation_phastcons")
+            ):
+                self._dropped.append(name)
+                continue
+            if has_excluded:
+                # IDF/RP, graph embeddings and derived evolutionary summaries have no
+                # reversible species-specific fit. Only refit directly measured descriptors.
+                if name not in _FEATURES or group not in {"plm", "dna", "struct"} or not any(
+                    n for sp, n in m["coverage_by_species"].items() if sp not in self.excluded_species
+                ):
+                    self._dropped.append(name)
+                    continue
+                t = self._raw_modality(name, m)
+                if t is None:
+                    self._dropped.append(name)
+                    continue
+            else:
+                t = _load(root / f"mod_{name}.pt")
+                if self.excluded_species and not self.evaluation:
+                    rows = t["gene_to_row"].numpy()
+                    ids = np.flatnonzero(self._fit & (rows >= 0))
+                    values = t["values"][rows[ids].astype(np.int64)]
+                    mapping = torch.full_like(t["gene_to_row"], -1)
+                    mapping[ids] = torch.arange(len(ids), dtype=mapping.dtype)
+                    t = {"gene_to_row": mapping, "values": values}
+            if group == "evo_branch":
+                self._evo_rate[m["clade"]] = (t["gene_to_row"].numpy(), t["values"].numpy())
+            self.modalities[name] = ModalityTable(name, group, m["clade"], t["gene_to_row"].to(self.device),
+                                                  t["values"].to(self.device))
+
+    def _load_cohorts(self, root, meta):
+        human_excluded = "human" in self.excluded_species
+        # The base Hours catalog is human. Full-data cohort origins are explicit in
+        # full.py. Reject unrecognized sources before opening a supervision shard.
+        nonhuman_hours = {"kemmeren2014_deleteome", "hu2007_tf_deletions", "hughes2000_rosetta",
+                          "mnaimneh2004_tet", "oeztuerk2022_pombe_proteome",
+                          "spom_kinase_deletions_nitrogen", "holstege_doubles", "creeds_mouse", "invivo_brain_gene"}
+        nonhuman_viability = {"costanzo2021_fitness", "hillenmeyer2008_chemgen", "han2010_barseq",
+                              "malecki2016_respiration", "rodriguezlopez2023_phenomics", "yeastphenome_haphom",
+                              "yeastphenome_het", "costanzo2016_smf", "bsub_iyo844", "orcs_yeast"}
+        for name, m in meta["hours"].items():
+            if human_excluded and name not in nonhuman_hours:
+                continue
+            t = _arrays(root / f"hours_{name}.pt")
+            if self.excluded_species:
+                # Registry IDs are the only fields inspected before accepting a shard.
+                ok = self._fit[t["target"]]
+                if "target_b" in t:
+                    b = t["target_b"]
+                    ok &= (b < 0) | self._fit[b.clip(0)]
+                if not ok.any():
+                    continue
+                t = {k: v[ok] for k, v in t.items()}
+                g = t["readout_genes"]
+                if not self._fit[g[g >= 0]].all():
+                    raise ValueError(f"Excluded readout in {name}")
+                m = dict(m, measured_readouts=int((g >= 0).sum()))
+            self._hours.append((m, t))
+        for name, m in meta["viability"].items():
+            if human_excluded and name not in nonhuman_viability:
+                continue
+            t = _arrays(root / f"viab_{name}.pt")
+            if self.excluded_species:
+                ok = self._fit[t["genes"]]
+                if not ok.any():
+                    continue
+                if not ok.all():
+                    t = dict(t, genes=t["genes"][ok], values=t["values"][..., ok])
+            valid = np.flatnonzero(np.isfinite(t["values"]).ravel()).astype(np.int32)
+            if valid.size:
+                self._viab.append((m["cohort_id"], t, valid))
 
     def _merge_full(self, root: Path, full: dict) -> None:
         """Merge the full-data sidecar cohorts into an in-memory copy of the manifest.
@@ -1088,21 +1415,21 @@ class PureBioStore:
             if name in meta["hours"]:
                 raise ValueError(f"Full-data Hours cohort {name!r} collides with the base store")
             meta["hours"][name] = m
-            self._hours.append((m, _arrays(root / f"hours_{name}.pt")))
         for name, m in full["viability"].items():
             if name in meta["viability"]:
                 raise ValueError(f"Full-data viability cohort {name!r} collides with the base store")
             meta["viability"][name] = m
-            t = _arrays(root / f"viab_{name}.pt")
-            valid = np.flatnonzero(np.isfinite(t["values"]).ravel()).astype(np.int32)
-            if not valid.size:
-                raise ValueError(f"Full-data viability cohort {name!r} has no measurements")
-            self._viab.append((m["cohort_id"], t, valid))
+        self._load_cohorts(root, full)
         if full.get("phenotypes"):
             meta["phenotypes"] = full["phenotypes"]
-            self._pheno = _arrays(root / "pheno.pt")
+            p = _arrays(root / "pheno.pt")
+            sel = self._fit[p["genes"]]
+            if sel.any():
+                self._pheno = dict(p, genes=p["genes"][sel], label=p["label"][sel])
         for name, m in full.get("trans", {}).items():
             meta["somatic"][f"trans_{name}"] = m
+            if m["species"] in self.excluded_species:
+                continue
             self._extra_trans.append((name, m["cohort_id"], _arrays(root / f"trans_{name}.pt")))
         self.manifest = meta
         self.n_cohorts = len(cohorts)
@@ -1174,9 +1501,9 @@ class PureBioStore:
                   atrisk_b=atrisk, coloss_prob=probs, br_len=br_len.astype(np.float32))
             meta[clade] = {
                 "clade_id": clade_id, "species": species, "source": f"evo/{source}",
-                "shape": [int(onset.shape[0]), int(len(cols))],
+                "shape": [int(onset.shape[0]), len(cols)],
                 "dollo_shape": [int(onset.shape[0]), int(onset.shape[1])],
-                "eligible_genes": int(len(cols)), "mapped_genes": int(mapped.sum()),
+                "eligible_genes": len(cols), "mapped_genes": int(mapped.sum()),
                 "duplicate_symbols_dropped": int(mapped.sum() - keep.sum()),
                 "rate_source": None, "lost_state": "loss_ml" if has_ml else "loss",
             }
@@ -1208,9 +1535,9 @@ class PureBioStore:
             "format": _FORMAT,
             "modalities": builder.meta["modalities"],
             "scaling": builder.audit["scaling"],
-            "fit_policy": "frozen SLB split == 0 and legacy effective split == 0, same as the base store",
+            "fit_policy": _FIT_POLICY,
             "ppi": {"source": "features/ppi_physical_union_v3.parquet",
-                    "edges": int(len(lo)), "by_species": by_species},
+                    "edges": len(lo), "by_species": by_species},
         })
         return out
 
@@ -1241,7 +1568,19 @@ class PureBioStore:
     @property
     def seconds_available(self) -> bool:
         """True when the physical-interactome sidecar supplies the seconds primitive."""
-        return self._ppi_pools is not None
+        return bool(self.physical_pools(2))
+
+    def physical_pools(self, tile_size):
+        return [k for k, genes in (self._ppi_pools or {}).items()
+                if self._pool_relation[k] == 0 and len(genes) >= tile_size]
+
+    def trans_pools(self, tile_size):
+        return [i for i, (key, _, genes, _, _) in enumerate(self._trans)
+                if len(genes) >= tile_size and (self._pancan_excluded or key in ("somatic_trans", "trans_pcawg_wgs"))]
+
+    def pancan_available(self, tile_size):
+        return (not self._pancan_excluded and len(self._pancan["focal"]) > 0
+                and len(self._pancan["background"]) >= tile_size)
 
     @property
     def phenotypes_available(self) -> bool:
@@ -1255,15 +1594,19 @@ class PureBioStore:
     def prepare_neighborhoods(self):
         if self._neighbors is not None:
             return
-        pools = {k: v["genes"][v["train_cols"]] for k, v in self._evo.items()}
+        pools = {k: self._evo[k]["genes"][self._evo[k]["train_cols"]] for k in self._active_evo_clades}
         for key, _, genes, _, _ in self._trans:
             pools[key] = genes
-        pools["somatic_pancan"] = np.concatenate((self._pancan["focal"], self._pancan["background"]))
+        if not self._pancan_excluded:
+            pools["somatic_pancan"] = np.concatenate((self._pancan["focal"], self._pancan["background"]))
         if self._ppi_pools is not None:
             # Physical-interactome tile pools: split-0 genes with at least one binding edge.
             pools.update(self._ppi_pools)
         neighbors = {}
-        tables = [self.modalities[n] for n in ("plm_esm2_650m", "plm_esm2_3b", "plm_prott5")]
+        proteins = ("plm_esm2_650m", "plm_esm2_3b", "plm_prott5")
+        tables = [self.modalities[n] for n in proteins if n in self.modalities]
+        if not tables:
+            tables = list(self.modalities.values())[:3]
         for key, genes in pools.items():
             assert_train_orthogroups_only(genes, self._split)
             best = max(tables, key=lambda t: int((t.gene_to_row[genes] >= 0).sum()))
@@ -1292,12 +1635,12 @@ class PureBioStore:
         """Build split-0 co-essentiality/ERC neighbor tables beside the PLM ones.
 
         Each split-0 gene gets a profile of condition-standardized single-KO viability
-        effects concatenated with its standardized branch-rate rows; neighbors are exact
-        cosine comparisons over the union, so genes never co-measured stay unconnected."""
+        effects and, when allowed, standardized branch-rate rows. Neighbors
+        use cosine similarity with zero contribution from missing measurements."""
         if self._functional is not None:
             return
         self.prepare_neighborhoods()
-        split0 = np.flatnonzero(self._split == 0)
+        split0 = np.flatnonzero(self._fit)
         pos = np.full(self.n_genes, -1, dtype=np.int64)
         pos[split0] = np.arange(len(split0))
         blocks = []
@@ -1315,7 +1658,7 @@ class PureBioStore:
             spread = np.sqrt(np.where(count > 1,
                                        np.nansum((values - mean) ** 2, axis=1, keepdims=True)
                                        / count.clip(1), 1.0))
-            z = np.where(finite, (values - mean) / spread, 0.0).astype(np.float32)
+            z = np.where(finite & (spread > 1e-6), (values - mean) / np.maximum(spread, 1e-6), 0.0).astype(np.float32)
             genes = np.asarray(t["genes"], dtype=np.int64)
             keep = pos[genes] >= 0
             block = np.zeros((len(split0), z.shape[0]), dtype=np.float32)
@@ -1328,7 +1671,7 @@ class PureBioStore:
             block = np.zeros((len(split0), rates.shape[1]), dtype=np.float32)
             block[has] = rate
             blocks.append(block)
-        profiles = np.concatenate(blocks, axis=1)
+        profiles = np.concatenate(blocks, axis=1) if blocks else np.empty((len(split0), 0), np.float32)
         functional = {}
         for key, genes in self._pools.items():
             table = np.full((len(genes), 16), -1, dtype=np.int32)
@@ -1390,6 +1733,8 @@ class PureBioStore:
         return np.fromiter(chosen, dtype=np.int64)
 
     def _tile_indices(self, key, count, size, gen, seeds=None):
+        if self.held_out:
+            return gen.choice(count, size, replace=False)
         if self._neighbors is None:
             self.prepare_neighborhoods()
         table = self._neighbors[key]
@@ -1411,29 +1756,6 @@ class PureBioStore:
                 return gen.choice(count, size, replace=False)
             table = self._functional[key] if draw < 2.0 / 3.0 else table
         return self._neighbor_tile(table, count, size, gen, seeds)
-    def get_cell_omics(self, cell_idx: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        idx = cell_idx.to("cpu", dtype=torch.long)
-        has = (idx >= 0) & (idx < self.n_cells)
-        x = self._cells["values"][idx.clamp(0, self.n_cells - 1)]
-        x = torch.where(has.unsqueeze(-1), torch.nan_to_num(x), 0)
-        return x.to(cell_idx.device), has.to(cell_idx.device)
-
-    def get_gene_dosage(self, cell_idx: torch.Tensor, gene_idx: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        c, g = torch.broadcast_tensors(cell_idx.to("cpu", dtype=torch.long), gene_idx.to("cpu", dtype=torch.long))
-        valid = (c >= 0) & (c < self.n_cells) & (g >= 0) & (g < self.n_genes)
-        c, g = c.clamp(0, self.n_cells - 1), g.clamp(0, self.n_genes - 1)
-        x = self._cells
-        channels, present = [], []
-        for k, off in zip(("expr", "cn", "mut"), (0, *self._cell_offsets)):
-            ix = x[f"{k}_index"][g].to(torch.long)
-            v = x["values"][c, ix.clamp_min(0) + off].float()
-            observed = valid & (ix >= 0) & torch.isfinite(v)
-            present.append(observed)
-            channels.append(torch.where(observed, v, 0))
-            if k == "expr":
-                delta = v - x["expr_baseline"][ix.clamp_min(0)]
-                channels.append(torch.where(observed, delta, 0))
-        return torch.stack(channels, -1).to(gene_idx.device), torch.stack(present).any(0).to(gene_idx.device)
 
     def sample_hours_batch(
         self, batch_size: int, n_top: int = 256, n_neg: int = 256, rng=None, device=None,
@@ -1442,7 +1764,8 @@ class PureBioStore:
         if not 0 <= n_top <= _TOP or not 0 <= n_neg <= _NEG_POOL or n_top + n_neg == 0:
             raise ValueError(f"Hours requires 0 <= n_top <= {_TOP}, 0 <= n_neg <= {_NEG_POOL}, and nonzero width")
         gen = _rng(rng, self._random)
-        choose = gen.integers(len(self._hours), size=batch_size)
+        weights = _sqrt_prob([m["measured_readouts"] for m, _ in self._hours])
+        choose = gen.choice(len(self._hours), size=batch_size, p=weights)
         gids = np.full((batch_size, n_top + n_neg), -1, dtype=np.int64)
         delta = np.zeros(gids.shape, dtype=np.float32)
         target = np.empty(batch_size, dtype=np.int64)
@@ -1453,7 +1776,8 @@ class PureBioStore:
         for j in np.unique(choose):
             pos = np.flatnonzero(choose == j)
             m, t = self._hours[j]
-            rows = gen.integers(len(t["target"]), size=len(pos))
+            rows = (gen.choice(t["sample_rows"], size=len(pos)) if "sample_rows" in t
+                    else gen.integers(len(t["target"]), size=len(pos)))
             target[pos], cells[pos], modes[pos], cohorts[pos] = t["target"][rows], t["cell"][rows], m["mode"], m["cohort_id"]
             if "mode" in t:
                 # Curated signature collections mix knockout, knockdown, and overexpression.
@@ -1469,15 +1793,16 @@ class PureBioStore:
                                   axis=1)[:, :neg] + m["top"]
                 gids[pos, n_top:n_top + neg] = t["readout_genes"][rows[:, None], ix]
                 delta[pos, n_top:n_top + neg] = t["values"][rows[:, None], ix]
-        return _batch(HoursBatch, device or self.device, cell_idx=cells, species_id=self._species[target],
+        return _batch(HoursBatch, device or self.device, cell_idx=self.cells.resolve(cells, self._species[target]), species_id=self._species[target],
                       pert_gene=target, pert_mode=modes, readout_genes=gids, delta_x=delta, readout_mask=gids >= 0,
                       cohort_id=cohorts, pert_gene_b=target_b)
 
     def sample_viab_batch(self, batch_size: int, rng=None, device=None) -> ViabBatch:
         _positive(batch_size=batch_size)
         gen = _rng(rng, self._random)
-        cid, t, valid = self._viab[gen.integers(len(self._viab))]
-        mode = int(t["mode"]) if "mode" in t else -1
+        weights = _sqrt_prob([len(valid) for _, _, valid in self._viab])
+        cid, t, valid = self._viab[gen.choice(len(self._viab), p=weights)]
+        mode = int(np.asarray(t["mode"]).item()) if "mode" in t else -1
         data = t["values"]
         block = None
         if data.ndim == 2 and batch_size == 512 and data.shape[0] >= 16 and data.shape[1] >= 32:
@@ -1499,7 +1824,7 @@ class PureBioStore:
                 gids, target = t["genes"][ix], data[ix].astype(np.float32)
                 cells = np.full(batch_size, -1, dtype=np.int64)
         cohorts = np.full(batch_size, cid, dtype=np.int64)
-        return _batch(ViabBatch, device or self.device, cell_idx=cells, species_id=self._species[gids], gene_a=gids,
+        return _batch(ViabBatch, device or self.device, cell_idx=self.cells.resolve(cells, self._species[gids]), species_id=self._species[gids], gene_a=gids,
                       gene_b=np.full_like(gids, -1), target=target, is_pair=np.zeros(batch_size, dtype=bool),
                       cohort_id=cohorts, pert_mode=np.full(batch_size, mode, dtype=np.int64), block_shape=block)
 
@@ -1547,17 +1872,24 @@ class PureBioStore:
 
     def sample_somatic_tile(self, tile_size: int = 64, n_tiles: int = 8, rng=None, device=None) -> SomaticTileBatch:
         _positive(n_tiles=n_tiles)
-        if not 2 <= tile_size <= len(self._pancan["background"]):
-            raise ValueError("Somatic tile size exceeds the distinct-gene pools or is below two")
         gen = _rng(rng, self._random)
-        trans_available = len(self._cis["genes"]) >= tile_size
-        draw_trans = gen.integers(2, size=n_tiles) if trans_available else np.zeros(n_tiles, dtype=np.int8)
-        cohort, genes, i, j, tile, target, weight, dist = [], [], [], [], [], [], [], []
-        for t, trans in enumerate(draw_trans):
-            if trans:
-                # One draw per trans tile only when full-data cohorts join the base TCGA one,
-                # so the base sampler's random stream is unchanged.
-                k = int(gen.integers(len(self._trans))) if len(self._trans) > 1 else 0
+        if tile_size < 2:
+            raise ValueError("Somatic tiles need at least two genes")
+        eligible_trans = self.trans_pools(tile_size)
+        pancan = self.pancan_available(tile_size)
+        if not (pancan or eligible_trans):
+            raise ValueError("No eligible co-inactivation cohort fills one somatic tile")
+        pools: list[tuple[str, int, int]] = []
+        if pancan:
+            pools.append(("pancan", -1, len(self._pancan["focal"]) + len(self._pancan["background"])))
+        for idx in eligible_trans:
+            pools.append(("trans", idx, len(self._trans[idx][2])))
+        pool_weights = _sqrt_prob([sz for _, _, sz in pools])
+        choices = gen.choice(len(pools), size=n_tiles, p=pool_weights)
+        cohort, genes, i, j, tile, target, weight = [], [], [], [], [], [], []
+        for t, choice in enumerate(choices):
+            kind, k, _ = pools[choice]
+            if kind == "trans":
                 g, a, b, y, w = self._trans_tile(tile_size, gen, k)
                 cid = self._trans[k][1]
             else:
@@ -1570,11 +1902,10 @@ class PureBioStore:
             tile.append(np.full(len(a), t, dtype=np.int64))
             target.append(y)
             weight.append(w)
-            dist.append(np.full(len(a), 1e6, dtype=np.float32))
         return _batch(SomaticTileBatch, device or self.device, cohort_id=np.asarray(cohort, dtype=np.int64),
                       genes=np.stack(genes), pair_i=np.concatenate(i), pair_j=np.concatenate(j),
                       tile_idx=np.concatenate(tile), target_logodds=np.concatenate(target),
-                      pair_weight=np.concatenate(weight), cis_dist_mb=np.concatenate(dist))
+                      pair_weight=np.concatenate(weight))
 
     def sample_seconds_tile(self, tile_size: int = 64, n_tiles: int = 4, pairs_per_tile: int = 256,
                             rng=None, device=None) -> PpiTileBatch:
@@ -1587,20 +1918,25 @@ class PureBioStore:
         if self._ppi_pools is None:
             raise ValueError("The seconds primitive requires the physical-interactome sidecar")
         gen = _rng(rng, self._random)
-        eligible = [key for key, genes in self._ppi_pools.items() if len(genes) >= tile_size]
+        eligible = self.physical_pools(tile_size)
         if not eligible:
             raise ValueError("No species pool fills one physical-interactome tile")
         iu, ju = np.triu_indices(tile_size, 1)
         all_pairs = iu * tile_size + ju
         genes_all, pi, pj, y, w, ti, sp_all, rel = [], [], [], [], [], [], [], []
-        for tile in range(n_tiles):
-            key = eligible[gen.integers(len(eligible))]
+        weights = _sqrt_prob([len(self._ppi_edges[key][0]) for key in eligible])
+        for tile, key in enumerate(gen.choice(eligible, size=n_tiles, p=weights)):
             pool = self._ppi_pools[key]
             ix = self._tile_indices(key, len(pool), tile_size, gen)
+            ea, eb, sources = self._ppi_edges[key]
+            if self._pair_partition is not None:
+                # Anchor one retained binding edge even in sparse fractional pools.
+                edge = gen.integers(len(ea))
+                endpoints = np.array([ea[edge], eb[edge]])
+                ix = np.concatenate((endpoints, ix[~np.isin(ix, endpoints)][:tile_size - 2]))
             genes = pool[ix].astype(np.int64)
             local = np.full(len(pool), -1, dtype=np.int64)
             local[ix] = np.arange(tile_size)
-            ea, eb, sources = self._ppi_edges[key]
             chosen = np.zeros(len(pool), dtype=bool)
             chosen[ix] = True
             all_hit = np.flatnonzero(chosen[ea] & chosen[eb])
@@ -1624,7 +1960,12 @@ class PureBioStore:
                 pos_i = pos_j = np.empty(0, dtype=np.int64)
                 pos_w = np.empty(0, dtype=np.float32)
             n_neg = pairs_per_tile - len(pos_i)
-            free = np.flatnonzero(~np.isin(all_pairs, taken))
+            available = ~np.isin(all_pairs, taken)
+            if self._pair_partition is not None:
+                low, high, seed = self._pair_partition[key]
+                u = _pair_uniform(genes[iu], genes[ju], seed)
+                available &= (low <= u) & (u < high)
+            free = np.flatnonzero(available)
             neg = gen.choice(free, min(len(free), n_neg), replace=False)
             neg_i, neg_j = iu[neg], ju[neg]
             pad = pairs_per_tile - len(pos_i) - len(neg)
@@ -1695,18 +2036,17 @@ class PureBioStore:
         branches = gen.choice(self.n_branches_by_clade[clade], n_branches, replace=False)
         i, j = np.triu_indices(tile_size, 1)
         train = self._evo_train[clade]
+        if "sample_cols" in d:
+            cols = d["sample_cols"][cols]
         raw = train["rate"][cols].T.astype(np.float32)
         measured = np.isfinite(raw)
         lost, present = train["post_b"][cols].T.astype(bool), train["present"][cols].T
         if clade == "y1000":
             lost &= d["comp"][:, None] >= 0.8
-        rate = np.where(measured, raw, 0)
-        n_lost = _cross(lost, measured)
-        n_present = _cross(present, measured)
-        dw = _cross(lost, rate) / n_lost.clip(1) - _cross(present, rate) / n_present.clip(1)
-        dw_ok = (n_lost >= 2) & (n_present >= 2)
-        coef = dw_ok[i, j].astype(np.float32) + dw_ok[j, i]
-        pair_dw = (np.where(dw_ok[i, j], dw[i, j], 0) + np.where(dw_ok[j, i], dw[j, i], 0)) / coef.clip(1)
+        rate = np.where(measured.T, raw.T, 0)
+        dw, support = _conditional_rate(
+            lost.T.astype(np.float32), present.T.astype(np.float32), measured.T.astype(np.float32), rate)
+        pair_dw, pair_support = _directional_rates(dw, support, i, j)
 
         o = train["onset_b"][cols].T
         a = train["atrisk_b"][cols].T
@@ -1715,8 +2055,17 @@ class PureBioStore:
         var = (exp - _cross(p ** 2, p ** 2)[i, j]).clip(1e-4)
         coloss = (_cross(o, o)[i, j] - exp) / np.sqrt(var)
         coloss_ok = (_cross(a, a)[i, j] >= 10) & (exp > 1e-5)
+        # Family-wide losses share ancestry and are not independent evidence of functional co-loss.
+        if self._paralog_pairs.size:
+            keys = np.minimum(genes[i], genes[j]) * self.n_genes + np.maximum(genes[i], genes[j])
+            pos = self._paralog_pairs.searchsorted(keys).clip(max=self._paralog_pairs.size - 1)
+            coloss_ok &= self._paralog_pairs[pos] != keys
         mapping = self._evo_rate.get(clade)
-        if mapping is not None:
+        if "rate_units" in train:
+            mu, sd, counts = train["rate_units"]
+            omega_mask = measured[branches] & (counts[branches, None] > 0)
+            omega = (raw[branches] - mu[branches, None]) / sd[branches, None]
+        elif mapping is not None:
             mapping, rates = mapping
             omega_mask = measured[branches]
             omega = rates[np.ix_(mapping[genes], branches)].T.astype(np.float32)
@@ -1727,7 +2076,7 @@ class PureBioStore:
         return _batch(EvoTileBatch, device or self.device, clade=clade,
                       clade_id=self._evo_meta(clade)["clade_id"], branch_idx=branches, genes=genes,
                       branch_omega=np.where(omega_mask, omega, 0), omega_mask=omega_mask, pair_i=i, pair_j=j,
-                      cond_dw_target=pair_dw, cond_dw_mask=coef > 0,
+                      cond_dw_target=pair_dw, cond_dw_support=pair_support,
                       onset_coloss_target=np.where(coloss_ok, coloss, 0), onset_coloss_mask=coloss_ok,
                       masked_clade=clade, masked_branch_idx=branches)
 
@@ -1737,15 +2086,18 @@ class PureBioStore:
             raise ValueError("SLB eval split must be 'val' or 'test'")
         if track in {"main", "human"}:
             stem = split
-        elif track in {"xspecies", "xmech", "xkingdom"}:
-            stem = f"{track}_{split}"
-        elif re.fullmatch(r"loao_(afr|eas|eur)", track):
-            stem = f"loao_no_{track[-3:]}_val" if split == "val" else f"{track}_test"
+        elif track in {"xspecies", "xmech", "xkingdom"} or re.fullmatch(r"loao_(afr|eas|eur)", track):
+            stem = f"{track}_target_val" if split == "val" else f"{track}_test"
         else:
             raise ValueError(f"Unknown SLB eval track: {track!r}")
-        path = _DATA / f"slb/pairs_{stem}.parquet"
-        assert_path_allowed(path)
-        f = pl.read_parquet(path)
+        from sl.data import SLB_DIR, load_split
+
+        if SLB_DIR.resolve() != (_DATA / "slb").resolve():
+            raise ValueError("SLB evaluation and the Principia corpus must share their split registry")
+        assert_path_allowed(SLB_DIR)
+        if not stem.endswith("_target_val"):
+            assert_path_allowed(SLB_DIR / f"pairs_{stem}.parquet")
+        f = load_split(stem)
         if track == "human":
             f = f.filter(pl.col("species") == "human")
         out = {name: f[name].to_numpy() for name in f.columns}
@@ -1756,7 +2108,7 @@ class PureBioStore:
                 for key in (_key(s, g) for s, g in zip(out["species"], out[col]))
             ], dtype=np.int64)
         out["cell_idx"] = np.asarray([
-            self._cell_lookup.get(_cell_key(cell), -1) if sp == "human" else -1
+            self.cells.human_id(cell) if sp == "human" else -1
             for sp, cell in zip(out["species"], out["context"])
         ], dtype=np.int64)
         out["species_id"] = np.asarray([self.species_names.index(s) for s in out["species"]], dtype=np.int64)

@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 import hashlib
 import os
-from pathlib import Path
 import re
+from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = Path(os.environ.get("SLB_DATA_DIR", REPO_ROOT / "data"))
+DATA_DIR = Path(os.environ.get("SLB_DATA_DIR", REPO_ROOT / "data")).expanduser().resolve()
 SLB_DIR = DATA_DIR / "slb"
 
 SLB_VERSION = "1.1"
@@ -315,6 +315,23 @@ def _pos_cuts(base: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def training_interaction_mask(frame: pl.DataFrame) -> np.ndarray:
+    """Keep distributed labels supported by the eligible training observations.
+
+    SLB 1.1 recovers buffering hits from previously unlabelled rows before
+    splitting. A hit below the training-only cutoff has no neutral evidence.
+    Drop disagreements without admitting pairs outside the published split.
+    """
+    keys = ["species", "source", "mechanism", "context"]
+    calls = frame.join(_pos_cuts(frame), on=keys, how="left", validate="m:1", maintain_order="left")
+    local = (
+        pl.when(pl.col("label") == 1).then(1)
+        .when(pl.col("score").is_finite() & (pl.col("score") >= pl.col("_pos_cut"))).then(-1)
+        .otherwise(0)
+    )
+    return calls.select(local == pl.col("gi_class")).to_series().to_numpy()
+
+
 def _extract_signed_screen_rows(raw: pl.DataFrame) -> pl.DataFrame:
     """Keep SL (gi_class=1), strict neutral (gi_class=0), and matched-magnitude positive GI (gi_class=-1).
 
@@ -520,12 +537,43 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
     return counts
 
 
-def load_split(split: str = "test", species: str | None = None) -> pl.DataFrame:
-    """Load a split parquet (`train`, `val`, `test`, `xspecies_*`, `xmech_*`, `xkingdom_*`, `loao_*`)."""
-    path = SLB_DIR / f"pairs_{split}.parquet"
-    if not path.exists():
-        raise FileNotFoundError(f"{path} not found; run `slb build` first.")
-    df = pl.read_parquet(path)
+def _target_validation(track: str) -> pl.DataFrame:
+    """Mirror each OOD evaluation population using validation orthogroups only."""
+    if track == "xspecies":
+        return load_split("val", species="human")
+    if track == "xkingdom":
+        return load_split("val", species="bsub")
+    if track == "xmech":
+        return load_split("val").filter(pl.col("mechanism").is_in(KD_MECHANISMS))
+    if not re.fullmatch(r"loao_(afr|eas|eur)", track):
+        raise ValueError(f"Unknown target validation population {track}")
+    from .ancestry import LOAO_ANCESTRIES
+
+    # Each validation ancestry occurs in both other folds with canonical
+    # cell names. They must agree on the rows and their order.
+    target = track[-3:].upper()
+    mapping = pl.read_parquet(SLB_DIR / "human_context_ancestry.parquet")
+    cells = mapping.filter(pl.col("ancestry") == target)["context"].to_list()
+    first, second = [
+        load_split(f"loao_no_{anc.lower()}_val").filter(pl.col("context").is_in(cells)).drop("row_id")
+        for anc in LOAO_ANCESTRIES if anc != target
+    ]
+    if not first.height or not first.equals(second):
+        raise ValueError(f"Inconsistent target validation rows for {target}")
+    return first.with_row_index("row_id")
+
+
+def load_split(split: str, species: str | None = None) -> pl.DataFrame:
+    """Load a benchmark split. `<track>_target_val` selects its held-out domain within validation."""
+    if split in ("human_val", "human_test"):
+        df = load_split(split.removeprefix("human_"), species="human")
+    elif split.endswith("_target_val"):
+        df = _target_validation(split.removesuffix("_target_val"))
+    else:
+        path = SLB_DIR / f"pairs_{split}.parquet"
+        if not path.exists():
+            raise FileNotFoundError(f"{path} not found; run `slb build` first.")
+        df = pl.read_parquet(path)
     if species is not None:
         df = df.filter(pl.col("species") == species)
     return df

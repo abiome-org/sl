@@ -1,5 +1,7 @@
 # Spec Card — Principia Architecture Schematic
 
+> This document describes the archived particle-based schematic. For the current model, see [Principia architecture](facts.md).
+
 **Skeleton:** Causal left-to-right pipeline + zoom from system to part (Panel a shows the end-to-end Principia world model from Prelude through `K`-loop annealed energy relaxation to the 2-observable Boltzmann Coda; Panel b zooms into one `Annealed cell block` via a neutral-grey dashed magnification link, per P8, P9, P10).
 **Takeaway (one sentence):** Principia equilibrates `M` basal cell-state slots under persistent clamped perturbations across `K` weight-tied annealed cell blocks and `S` antithetic particles, then aggregates by Boltzmann free energy into parallel query-readout and survival-potential (`Φ`) observables to resolve signed epistasis (`SL / 0 / Buf`).
 **Size:** `183 mm × 96 mm` (Nature double-column width, ~1.91:1 landscape aspect ratio).

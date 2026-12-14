@@ -1,5 +1,7 @@
 # Library Gaps (`engine/lib.js` & `engine/cs.js`)
 
+> This document describes the archived particle-based schematic. For the current model, see [Principia architecture](facts.md).
+
 No custom parts module (`figure/parts.js`) was required; the entire schematic was built directly with `engine/cs.js` (`D.box`, `D.link`, `D.route`, `D.wire`, `D.bus`, `D.residual`, `D.opNode`, `D.ellipsis`) and `engine/lib.js` (`L.rect`, `L.text`, `L.circle`, `L.line`, `L.path`, `L.smooth`, `L.polygon`, `L.linearGradient`).
 
 ## Minor observations / potential future helpers

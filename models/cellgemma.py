@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """CellGemma-E4B (Google DeepMind, Dec 2026) — frontier virtual-cell reference for SLB v1.1.
 
 `google/cellgemma-e4b` is an Apache 2.0, ungated Gemma-4 E4B causal LM (8B total /
@@ -39,9 +38,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "8")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "8")
@@ -55,15 +54,15 @@ if str(ROOT / "models") not in sys.path:
 
 import numpy as np
 import polars as pl
-from sklearn.decomposition import TruncatedSVD
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-
 from _common import run_standard_tracks, sample_signed_training_pairs
-from sl.ancestry import combine_loao_folds
+from sklearn.decomposition import TruncatedSVD
+from torch import nn
+
+from sl.ancestry import LOAO_ANCESTRIES, combine_loao_folds, evaluate_loao_fold
 from sl.data import DATA_DIR, load_families, load_split
-from sl.eval import evaluate, evaluate_df, save_result
+from sl.eval import RESULT_SPLITS, evaluate_df, save_result
 from sl.features import load_gene_embeddings, load_human_cell_context
 
 torch.set_num_threads(8)
@@ -447,10 +446,10 @@ class PertPromptBuilder:
         return 2100 + sum(len(self.kg[g]) for g in genes) // 3
 
 
-def _context_row_map(human_ctx) -> dict[str, int]:
+def _context_row_map(human_ctx, splits: list[str]) -> dict[str, int]:
     """Pre-resolve every SLB human context string to an x0 cell-bank row (0 = pan-cancer mean)."""
     contexts: set[str] = set()
-    for sp in ("train", "val", "test", "xmech_test", "loao_afr_test", "loao_eas_test", "loao_eur_test"):
+    for sp in splits:
         df = load_split(sp, species="human")
         if df.height:
             contexts.update(df["context"].unique().to_list())
@@ -555,7 +554,7 @@ def extract_pert(args: argparse.Namespace) -> None:
     device = torch.device("cuda:0")
     builder = PertPromptBuilder()
     h_ctx = load_human_cell_context()
-    ctx_rows = _context_row_map(h_ctx)
+    ctx_rows = _context_row_map(h_ctx, args.splits.split(","))
     tok = AutoTokenizer.from_pretrained(MODEL_ID)
     tok.padding_side = "left"  # keeps the final real token at index -1 and sliding windows intact
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype=torch.bfloat16, attn_implementation="sdpa").to(device).eval()
@@ -628,23 +627,13 @@ def extract_pert(args: argparse.Namespace) -> None:
         hidden = np.concatenate(hidden_all, axis=0)
         up = np.concatenate(up_all, axis=0)
         dn = np.concatenate(dn_all, axis=0)
-        for name, writer in (
-            ("manifest.parquet", lambda p: manifest.write_parquet(p)),
-            (
-                "pert.npz",
-                # a file handle, because np.savez appends ".npz" to bare paths
-                lambda p: np.savez(
-                    open(p, "wb"),
-                    hidden=hidden,
-                    logit_up=up,
-                    logit_dn=dn,
-                    profile_genes=np.array(builder.profile_genes),
-                ),
-            ),
-        ):
-            tmp = PERT_DIR / (name + ".tmp")
-            writer(tmp)
-            os.replace(tmp, PERT_DIR / name)
+        manifest_tmp = PERT_DIR / "manifest.parquet.tmp"
+        manifest.write_parquet(manifest_tmp)
+        archive_tmp = PERT_DIR / "pert.npz.tmp"
+        with archive_tmp.open("wb") as f:
+            np.savez(f, hidden=hidden, logit_up=up, logit_dn=dn, profile_genes=np.array(builder.profile_genes))
+        os.replace(archive_tmp, PERT_DIR / "pert.npz")
+        os.replace(manifest_tmp, PERT_DIR / "manifest.parquet")
         print(
             f"  {'wrote' if final else 'checkpointed'} {manifest.height} rows to {PERT_DIR.name}/ "
             f"({(time.time() - t0) / 60:.1f} min elapsed)",
@@ -669,7 +658,7 @@ def extract_pert(args: argparse.Namespace) -> None:
         )
         ids = enc["input_ids"].to(device)
         am = enc["attention_mask"].to(device).long()
-        B, L = ids.shape
+        B = ids.shape[0]
         lens = am.sum(-1)
         pos = (am.cumsum(-1) - 1).clamp(min=0).long()  # 0-based RoPE positions; leading pads are masked
 
@@ -928,7 +917,7 @@ def score_pert() -> None:
     )
 
 
-def score_zero_sl() -> None:
+def score_zero_sl(split: str) -> None:
     """Native zero-SL: signed +GENE/-GENE logit-profile scores with no SLB training pairs.
 
     Fixed score family (evaluated on val, single winner reported on test):
@@ -973,8 +962,9 @@ def score_zero_sl() -> None:
             return np.array([-float(np.linalg.norm(e))], dtype=np.float64)
         raise KeyError(fn_name)
 
-    def _eval_formula(name: str, split: str) -> tuple[dict, pl.DataFrame]:
-        df = load_split(split, species="human")
+    def _eval_formula(name: str, split: str) -> dict:
+        population = load_split(split)
+        df = population.filter(pl.col("species") == "human")
         # Only rows with full coverage for the formula (both singles, plus the double when it needs one)
         keys_a = [single_rows.get((c, a)) is not None for c, a in zip(df["context"], df["gene_a"])]
         keys_b = [single_rows.get((c, b)) is not None for c, b in zip(df["context"], df["gene_b"])]
@@ -993,97 +983,63 @@ def score_zero_sl() -> None:
             [_score(name, r)[0] for r in sub.select(["context", "gene_a", "gene_b"]).iter_rows(named=True)],
             dtype=np.float64,
         )
-        res = evaluate_df(sub, preds, split_name=split, boot=0)
-        res["coverage"] = {"n_rows": int(cov.sum()), "n_total": int(len(df))}
-        return res, sub
+        coverage = {"n_rows": len(sub), "n_total": len(population)}
+        if not len(sub):
+            return {"headline": {"sl_score": None}, "coverage": coverage}
+        if split.startswith("loao_") and len(sub) == len(df):
+            res = evaluate_loao_fold(preds, split)
+        else:
+            res = evaluate_df(sub, preds, split_name=split, boot=0)
+        res["coverage"] = coverage
+        return res
 
+    # Select exactly once using validation. Missing evaluation coverage never changes the formula.
     names = ("cross_response", "profile_cos", "double_self", "double_nonadd")
-    val_scores: dict[str, float] = {}
-    val_cov: dict[str, int] = {}
-    for name in names:
-        res, _ = _eval_formula(name, "val")
-        val_scores[name] = res["headline"]["sl_score"] if res["headline"]["sl_score"] is not None else -1.0
-        val_cov[name] = res["coverage"]["n_rows"]
-        print(
-            f"  zero-SL[{name}] val SL={res['headline']['sl_score']} (coverage {res['coverage']['n_rows']}/{res['coverage']['n_total']})",
-            flush=True,
-        )
-    # Prefer the best val formula with enough val support, then require nonzero test coverage.
-    order = sorted(names, key=lambda n: val_scores.get(n, -1.0), reverse=True)
-    preferred = next((n for n in order if val_cov.get(n, 0) >= 100), order[0])
-    best, test_res = preferred, None
-    for cand in [preferred] + [n for n in order if n != preferred]:
-        test_res, _ = _eval_formula(cand, "test")
-        best = cand
-        if test_res["coverage"]["n_rows"] > 0:
-            break
-    test_res["selected_formula"] = best
-    test_res["val_scores"] = val_scores
-    test_res["headline"]["coverage"] = f"{test_res['coverage']['n_rows']}/{test_res['coverage']['n_total']}"
-
-    meta = dict(
-        family="Frontier Virtual-Cell Text FM (Graph-Free)",
-        year="2026",
-        paper="CellGemma-E4B, Google DeepMind (Dec 2026), google/cellgemma-e4b",
-        notes=NOTES_ZERO_SL,
-        uses_text_fm=True,
-    )
-    save_result("cellgemma_e4b_zero_sl", test_res, track="main", **meta)
-    hl = test_res["headline"]
-    print(
-        f"  zero-SL main ({best}) SL={hl['sl_score']:.4f} | Path={hl.get('pathway')} Pol={hl.get('polarity')} "
-        f"Ctx={hl.get('context')} Para={hl.get('paralog')} | coverage {test_res['coverage']}",
-        flush=True,
-    )
-
-    # Same val-selected formula on the other human tracks, coverage-limited to extracted prompts.
-    xmech_res, _ = _eval_formula(best, "xmech_test")
-    xmech_res["selected_formula"] = best
-    xmech_res["val_scores"] = val_scores
-    xmech_res["headline"]["coverage"] = f"{xmech_res['coverage']['n_rows']}/{xmech_res['coverage']['n_total']}"
-    save_result("cellgemma_e4b_zero_sl", xmech_res, track="xmech", **meta)
-    xh = xmech_res["headline"]
-    print(
-        f"  zero-SL xmech ({best}) SL={xh['sl_score']:.4f} | Path={xh.get('pathway')} Pol={xh.get('polarity')} "
-        f"| coverage {xmech_res['coverage']}",
-        flush=True,
-    )
-
-    fold_res: dict[str, dict[str, Any]] = {}
-    for anc, fold in (("AFR", "loao_afr_test"), ("EAS", "loao_eas_test"), ("EUR", "loao_eur_test")):
-        fr, _ = _eval_formula(best, fold)
-        blk = fr["species"].get("human", fr["headline"]) if "species" in fr else fr["headline"]
-        fr["selected_formula"] = best
-        fr["headline"]["coverage"] = f"{fr['coverage']['n_rows']}/{fr['coverage']['n_total']}"
-        fold_res[anc] = {
-            "split": fold,
-            "headline": blk,
-            "ancestries": {anc: blk},
-            "screens": fr["screens"],
-            "coverage": fr["coverage"],
-        }
-    comb = combine_loao_folds(fold_res)
-    comb["selected_formula"] = best
-    comb["val_scores"] = val_scores
-    comb["fold_coverage"] = {a: fold_res[a]["coverage"] for a in fold_res}
-    save_result("cellgemma_e4b_zero_sl", comb, track="loao", **meta)
-    ch = comb["headline"]
-    anc_s = " / ".join(f"{a}={comb['ancestries'][a]['sl_score']:.3f}" for a in ("AFR", "EAS", "EUR") if a in comb["ancestries"])
-    print(
-        f"  zero-SL loao ({best}) SL={ch['sl_score']:.4f} | Path={ch.get('pathway')} Pol={ch.get('polarity')} "
-        f"Ctx={ch.get('context')} Para={ch.get('paralog')} | {anc_s} | fold coverage "
-        f"{ {a: fold_res[a]['coverage']['n_rows'] for a in fold_res} }",
-        flush=True,
-    )
+    validation = {n: _eval_formula(n, "human_val") for n in names}
+    scores = {k: v["headline"]["sl_score"] for k, v in validation.items()}
+    for key, val in validation.items():
+        print(f"  zero-SL {key} val SL={scores[key]} coverage={val['coverage']}", flush=True)
+    candidates = [k for k, score in scores.items() if score is not None and np.isfinite(score)]
+    if not candidates:
+        print("No formula has scorable validation observations.")
+        return
+    best = max(candidates, key=lambda k: (validation[k]["coverage"]["n_rows"] >= 100, scores[k]))
+    print(f"Selected {best} using validation only.")
+    meta = {
+        "family": "Frontier Virtual-Cell Text FM (Graph-Free)", "year": "2026",
+        "paper": "CellGemma-E4B, Google DeepMind (Dec 2026), google/cellgemma-e4b",
+        "notes": NOTES_ZERO_SL, "uses_text_fm": True,
+    }
+    folds = {}
+    targets = {k: RESULT_SPLITS[split][k] for k in ("human", "xmech")}
+    suffix = "target_val" if split == "val" else "test"
+    targets.update({a: f"loao_{a.lower()}_{suffix}" for a in LOAO_ANCESTRIES})
+    for key, target in targets.items():
+        res = validation[best] if target == "human_val" else _eval_formula(best, target)
+        cov = res["coverage"]
+        print(f"  zero-SL {target} SL={res['headline']['sl_score']} coverage={cov}", flush=True)
+        # A partial-coverage score is a diagnostic only. It cannot enter a full-population ranking.
+        if cov["n_rows"] != cov["n_total"] or not cov["n_rows"]:
+            continue
+        if key in LOAO_ANCESTRIES:
+            folds[key] = res
+        else:
+            res.update(selected_formula=best, val_scores=scores)
+            save_result("cellgemma_e4b_zero_sl", res, track=key, **meta)
+    if len(folds) == len(LOAO_ANCESTRIES):
+        result = combine_loao_folds(folds)
+        result.update(selected_formula=best, val_scores=scores)
+        save_result("cellgemma_e4b_zero_sl", result, track="loao", **meta)
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="CellGemma-E4B frontier reference for SLB v1.1")
+    ap = argparse.ArgumentParser(description="CellGemma-E4B frontier reference for SLB v1.1", allow_abbrev=False)
     ap.add_argument("--extract-tokens", action="store_true", help="rebuild the static token parquet on CPU")
     ap.add_argument("--extract-pert", action="store_true", help="GPU: contextualized Gene knockdown extraction")
     ap.add_argument("--score-pert", action="store_true", help="supervised probe over extracted hidden states")
     ap.add_argument("--score-zero-sl", action="store_true", help="native zero-SL from signed logit profiles")
-    ap.add_argument("--splits", type=str, default="train,val,test,xmech_test,loao_afr_test,loao_eas_test,loao_eur_test")
+    ap.add_argument("--split", choices=("val", "test"), default="val")
+    ap.add_argument("--splits", type=str, default="train,val")
     ap.add_argument("--max-prompts", type=int, default=6000, help="budget for single-KD prompts")
     ap.add_argument("--max-doubles", type=int, default=1500, help="budget for double-KO prompts")
     ap.add_argument("--batch", type=int, default=4, help="4 fits the 3090 at ~20GB peak (6 OOMs on the PLE fp32 norm)")
@@ -1102,7 +1058,7 @@ def main() -> None:
         score_pert()
         return
     if args.score_zero_sl:
-        score_zero_sl()
+        score_zero_sl(args.split)
         return
 
     if not TOKENS_PARQUET.exists():

@@ -1,0 +1,122 @@
+{
+  "split": "xkingdom_target_val",
+  "headline": {
+    "sl_score": 0.41709206722081676,
+    "pathway": 0.5216841344416335,
+    "polarity": 0.3125,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.5345157657657658,
+    "mf_auroc": 0.5345157657657658,
+    "auprc": 0.009157391556095656,
+    "lift_1pct": 0.0,
+    "spearman": -0.0007183714164522778,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.41709206722081676,
+      "pathway": 0.5216841344416335,
+      "quad_acc": 0.3103448275862069,
+      "anchor_auroc": 0.5143525958858362,
+      "polarity": 0.3125,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.5345157657657658,
+      "mf_auroc": 0.5345157657657658,
+      "auprc": 0.009157391556095656,
+      "lift_1pct": 0.0,
+      "spearman": -0.0007183714164522778,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 24,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 2984,
+      "pos": 24,
+      "pathway": 0.5216841344416335,
+      "quad_acc": 0.3103448275862069,
+      "anchor_auroc": 0.5143525958858362,
+      "n_quads": 29,
+      "n_anchors": 28,
+      "path_pos": 22,
+      "polarity": 0.3125,
+      "pol_pos": 10,
+      "paralog": null,
+      "para_pos": 2,
+      "auroc": 0.5345157657657658,
+      "mf_auroc": 0.5345157657657658,
+      "auprc": 0.009157391556095656,
+      "lift_1pct": 0.0,
+      "spearman": -0.0007183714164522778
+    }
+  },
+  "paralog_sensitivity": {},
+  "fit": {
+    "run": 964,
+    "seeds": [
+      42,
+      101
+    ],
+    "prediction_aggregation": "mean_raw_float64",
+    "calibration_rows": 0,
+    "population": {
+      "xkingdom": {
+        "row_pred_sha256": "1d63002564db0c34f5f6c997630f1f64d8bd4ba6d78bd8ab9da9f6c37e138e9d",
+        "fit_rows": 2126898,
+        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "rows": 2994,
+        "per_seed": {
+          "encoder_params": 42888,
+          "core_params": 36864,
+          "head_params": 250130,
+          "peak_vram_gb": 0
+        },
+        "ensemble": {
+          "encoder_params": 85776,
+          "core_params": 73728,
+          "head_params": 500260,
+          "peak_vram_gb": 0
+        }
+      }
+    }
+  },
+  "name": "llm_evo_frontier",
+  "track": "xkingdom",
+  "uses_text_fm": true,
+  "family": "LLM + Genomic DNA FM (Graph-Free)",
+  "year": "2026",
+  "paper": "",
+  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+}

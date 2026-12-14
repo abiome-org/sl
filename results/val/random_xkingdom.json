@@ -1,0 +1,93 @@
+{
+  "split": "xkingdom_target_val",
+  "headline": {
+    "sl_score": 0.552048288267569,
+    "pathway": 0.5665965765351382,
+    "polarity": 0.5375,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.5683558558558559,
+    "mf_auroc": 0.5683558558558559,
+    "auprc": 0.010759373671705012,
+    "lift_1pct": 0.0,
+    "spearman": 0.011921755264802655,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.552048288267569,
+      "pathway": 0.5665965765351382,
+      "quad_acc": 0.4827586206896552,
+      "anchor_auroc": 0.5747180689876524,
+      "polarity": 0.5375,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.5683558558558559,
+      "mf_auroc": 0.5683558558558559,
+      "auprc": 0.010759373671705012,
+      "lift_1pct": 0.0,
+      "spearman": 0.011921755264802655,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 24,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 2984,
+      "pos": 24,
+      "pathway": 0.5665965765351382,
+      "quad_acc": 0.4827586206896552,
+      "anchor_auroc": 0.5747180689876524,
+      "n_quads": 29,
+      "n_anchors": 28,
+      "path_pos": 22,
+      "polarity": 0.5375,
+      "pol_pos": 10,
+      "paralog": null,
+      "para_pos": 2,
+      "auroc": 0.5683558558558559,
+      "mf_auroc": 0.5683558558558559,
+      "auprc": 0.010759373671705012,
+      "lift_1pct": 0.0,
+      "spearman": 0.011921755264802655
+    }
+  },
+  "paralog_sensitivity": {},
+  "name": "random",
+  "track": "xkingdom",
+  "uses_text_fm": false,
+  "family": "control",
+  "year": "",
+  "paper": "",
+  "notes": "Standard Gaussian random scores"
+}

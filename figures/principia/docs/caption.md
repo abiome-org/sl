@@ -1,4 +1,6 @@
-# Figure Caption — Principia Architecture
+# Archived captions for the particle-based Principia design
+
+These captions and their example measurements apply to the archived design only. See the [current architecture](facts.md) for the deterministic weight-tied model and its intrinsic finite-difference score.
 
 **Principia equilibrates basal cell-state slots under persistent clamped gene perturbations through weight-tied annealed cell blocks to resolve signed genetic epistasis via two parallel physical observables.**
 

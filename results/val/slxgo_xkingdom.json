@@ -1,0 +1,122 @@
+{
+  "split": "xkingdom_target_val",
+  "headline": {
+    "sl_score": 0.5309694341317037,
+    "pathway": 0.6952722015967409,
+    "polarity": 0.36666666666666664,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.690427927927928,
+    "mf_auroc": 0.690427927927928,
+    "auprc": 0.015015237406013258,
+    "lift_1pct": 0.0,
+    "spearman": 0.0896167167919246,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.5309694341317037,
+      "pathway": 0.6952722015967409,
+      "quad_acc": 0.6206896551724138,
+      "anchor_auroc": 0.5765737791649165,
+      "polarity": 0.36666666666666664,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.690427927927928,
+      "mf_auroc": 0.690427927927928,
+      "auprc": 0.015015237406013258,
+      "lift_1pct": 0.0,
+      "spearman": 0.0896167167919246,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 24,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 2984,
+      "pos": 24,
+      "pathway": 0.6952722015967409,
+      "quad_acc": 0.6206896551724138,
+      "anchor_auroc": 0.5765737791649165,
+      "n_quads": 29,
+      "n_anchors": 28,
+      "path_pos": 22,
+      "polarity": 0.36666666666666664,
+      "pol_pos": 10,
+      "paralog": null,
+      "para_pos": 2,
+      "auroc": 0.690427927927928,
+      "mf_auroc": 0.690427927927928,
+      "auprc": 0.015015237406013258,
+      "lift_1pct": 0.0,
+      "spearman": 0.0896167167919246
+    }
+  },
+  "paralog_sensitivity": {},
+  "fit": {
+    "run": 563,
+    "seeds": [
+      42,
+      101
+    ],
+    "prediction_aggregation": "mean_raw_float64",
+    "calibration_rows": 0,
+    "population": {
+      "xkingdom": {
+        "row_pred_sha256": "e49586449c04d190a7b83fba7a39f55879881928c841806b5ce90811390171d5",
+        "fit_rows": 2126898,
+        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "rows": 2994,
+        "per_seed": {
+          "encoder_params": 8908,
+          "core_params": 51840,
+          "head_params": 322,
+          "peak_vram_gb": 0
+        },
+        "ensemble": {
+          "encoder_params": 17816,
+          "core_params": 103680,
+          "head_params": 644,
+          "peak_vram_gb": 0
+        }
+      }
+    }
+  },
+  "name": "slxgo",
+  "track": "xkingdom",
+  "uses_text_fm": true,
+  "family": "GO Semantic + BioText + Expr",
+  "year": "2026",
+  "paper": "",
+  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+}

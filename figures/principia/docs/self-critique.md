@@ -1,5 +1,7 @@
 # Self-Critique & Faithfulness Pass (Step 9)
 
+> This document describes the archived particle-based schematic. For the current model, see [Principia architecture](facts.md).
+
 ## 1. Faithfulness Audit (P28 — Checked line-by-line against `/home/abiome/projects/sl/models/principia.py` & `README.md`)
 | Check | Source in `abiome/sl` | Drawn in `figure/figure.js` | Status |
 |---|---|---|---|

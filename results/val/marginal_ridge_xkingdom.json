@@ -1,0 +1,93 @@
+{
+  "split": "xkingdom_target_val",
+  "headline": {
+    "sl_score": 0.5885395105737534,
+    "pathway": 0.7062456878141735,
+    "polarity": 0.4708333333333333,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.6940033783783783,
+    "mf_auroc": 0.6940033783783783,
+    "auprc": 0.016784368443944302,
+    "lift_1pct": 4.144444444444444,
+    "spearman": 0.06411813831626746,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.5885395105737534,
+      "pathway": 0.7062456878141735,
+      "quad_acc": 0.6896551724137931,
+      "anchor_auroc": 0.6666808142214876,
+      "polarity": 0.4708333333333333,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.6940033783783783,
+      "mf_auroc": 0.6940033783783783,
+      "auprc": 0.016784368443944302,
+      "lift_1pct": 4.144444444444444,
+      "spearman": 0.06411813831626746,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 24,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 2984,
+      "pos": 24,
+      "pathway": 0.7062456878141735,
+      "quad_acc": 0.6896551724137931,
+      "anchor_auroc": 0.6666808142214876,
+      "n_quads": 29,
+      "n_anchors": 28,
+      "path_pos": 22,
+      "polarity": 0.4708333333333333,
+      "pol_pos": 10,
+      "paralog": null,
+      "para_pos": 2,
+      "auroc": 0.6940033783783783,
+      "mf_auroc": 0.6940033783783783,
+      "auprc": 0.016784368443944302,
+      "lift_1pct": 4.144444444444444,
+      "spearman": 0.06411813831626746
+    }
+  },
+  "paralog_sensitivity": {},
+  "name": "marginal_ridge",
+  "track": "xkingdom",
+  "uses_text_fm": false,
+  "family": "control",
+  "year": "",
+  "paper": "",
+  "notes": "Ridge on sums and extrema of single-gene marginals"
+}

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """SynLeaF (arXiv:2603.22369, Mar 2026): Dual-Stage PoE-VAE + Inductive R-GCN + Cancer Context.
 
 Faithful to arXiv:2603.22369 across pan- and single-cancer contexts:
@@ -16,8 +15,8 @@ Faithful to arXiv:2603.22369 across pan- and single-cancer contexts:
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("OMP_NUM_THREADS", "8")
@@ -33,12 +32,12 @@ if str(ROOT / "models") not in sys.path:
 import numpy as np
 import polars as pl
 import scipy.sparse as sp_mat
-from sklearn.decomposition import TruncatedSVD
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-
 from _common import run_standard_tracks, sample_signed_training_pairs
+from sklearn.decomposition import TruncatedSVD
+from torch import nn
+
 from sl.data import ALL_SPECIES
 from sl.features import (
     HumanCellContext,

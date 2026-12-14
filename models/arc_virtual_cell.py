@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Arc Virtual Cell Foundation Models (State SE-600M + Stack Large, 2025-2026).
 
 Strictly graph-free human virtual-cell / single-cell perturbation FM baseline:
@@ -13,8 +12,8 @@ Strictly graph-free human virtual-cell / single-cell perturbation FM baseline:
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("OMP_NUM_THREADS", "8")
@@ -29,13 +28,13 @@ if str(ROOT / "models") not in sys.path:
 
 import numpy as np
 import polars as pl
-from sklearn.decomposition import TruncatedSVD
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-
 from _common import run_standard_tracks, sample_signed_training_pairs
-from sl.features import HumanCellContext, load_gene_embeddings, load_human_cell_context
+from sklearn.decomposition import TruncatedSVD
+from torch import nn
+
+from sl.features import load_gene_embeddings, load_human_cell_context
 
 torch.set_num_threads(8)
 

@@ -2,35 +2,35 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
-from .config import PrincipiaV2Config
+from .config import DATA_TIER_GROUPS, PrincipiaConfig
+from .kernel import fused_modality_project, supports_cuda_kernels
 
 if TYPE_CHECKING:
     from .corpus import ModalityTable
 
 
 class ModalityProjection(nn.Module):
-    def __init__(self, table: ModalityTable, d: int):
+    def __init__(self, table: ModalityTable, enc_dim: int):
         super().__init__()
         self.name, self.group, self.clade = table.name, table.group, table.clade
-        self.register_buffer("gene_to_row", torch.as_tensor(table.gene_to_row, dtype=torch.int32), persistent=False)
-        self.register_buffer("values", torch.as_tensor(table.values, dtype=torch.float16), persistent=False)
-        self.proj = nn.Linear(self.values.shape[-1], d)
-        self.norm = nn.RMSNorm(d)
-        self.embedding = nn.Parameter(torch.randn(d) * 0.02)
+        self.proj = nn.Linear(table.values.shape[-1], enc_dim)
+        self.norm = nn.RMSNorm(enc_dim)
+        self.embedding = nn.Parameter(torch.randn(enc_dim) * 0.02)
 
-    def forward(self, genes: Tensor, masked_branch_idx: Tensor | None) -> tuple[Tensor, Tensor]:
-        idx = self.gene_to_row[genes.clamp_min(0)].long()
+    def forward(self, genes: Tensor, masked_branch_idx: Tensor | None, gene_to_row: Tensor, values: Tensor) -> tuple[Tensor, Tensor]:
+        idx = gene_to_row[genes.clamp_min(0)].long()
         present = (genes >= 0) & (idx >= 0)
-        if not self.values.shape[0]:
+        if not values.shape[0]:
             return self.embedding.expand(genes.numel(), -1), present
-        values = self.values[idx.clamp_min(0)]
+        values = values[idx.clamp_min(0)]
         if masked_branch_idx is not None:
             hidden = torch.zeros(values.shape[-1], dtype=torch.bool, device=values.device)
             # Each evolutionary table uses one clade's branch index as its column index.
@@ -43,24 +43,26 @@ class ModalityProjection(nn.Module):
         return projected + self.embedding.to(projected.dtype), present
 
 
-class StrictBioEncoder(nn.Module):
+class BioEncoder(nn.Module):
     def __init__(
         self,
-        cfg: PrincipiaV2Config,
+        cfg: PrincipiaConfig,
         tables: Iterable[ModalityTable],
         *,
-        omics_dim: int,
+        observed_species: Sequence[bool],
         n_species: int,
         n_cohorts: int,
-        n_clades: int,
-        n_branches: int,
+        branches_by_clade: Sequence[int],
         n_modes: int = 5,
     ):
         super().__init__()
         self.cfg = cfg
         d = cfg.d_model
+        b = cfg.enc_dim
+        q = cfg.n_pool_queries
         from .blocklist import assert_path_allowed
 
+        allowed_groups = DATA_TIER_GROUPS[cfg.data_tier]
         selected = []
         for t in tables:
             # domain_svd never loads; the rebuilt split-0 domain_rp shard is opt-in and
@@ -69,27 +71,74 @@ class StrictBioEncoder(nn.Module):
                 continue
             if not cfg.use_scfm and t.group == "scfm":
                 continue
+            if allowed_groups is not None and t.group not in allowed_groups:
+                continue
             assert_path_allowed(t.name, allow_domain_rp=cfg.allow_domain_rp)
             selected.append(t)
-        self.modalities = nn.ModuleList(ModalityProjection(t, d) for t in selected)
-        self.pool_query = nn.Parameter(torch.randn(cfg.n_heads, 1, d // cfg.n_heads))
-        self.pool_kv = nn.Linear(d, 2 * d, bias=False)
-        self.pool_out = nn.Linear(d, d)
+        self.modalities = nn.ModuleList(ModalityProjection(t, b) for t in selected)
+        # Pack immutable split-specific tables once. The student and EMA encoder share these buffers.
+        widths, metadata, tiles = [], [], []
+        self.mask_columns = {}
+        offset = self.total_width = 0
+        for i, table in enumerate(selected):
+            rows, width = table.values.shape
+            widths.append((offset, rows, width))
+            metadata.append((offset, rows, width, self.total_width))
+            tiles.extend((i, d, k) for d in range(0, b, 8) for k in range(0, width, 32))
+            if table.group == "evo_branch":
+                self.mask_columns.setdefault(table.clade, []).append((i, self.total_width, width))
+            offset += rows * width
+            self.total_width += width
+        self.table_shapes = tuple(widths)
+        maps = [torch.as_tensor(t.gene_to_row, dtype=torch.int32) for t in selected]
+        values = [torch.as_tensor(t.values, dtype=torch.float16).reshape(-1) for t in selected]
+        self.register_buffer("rows", torch.stack(maps) if maps else torch.empty(0, 0, dtype=torch.int32), persistent=False)
+        self.register_buffer("values", torch.cat(values) if values else torch.empty(0, dtype=torch.float16), persistent=False)
+        self.register_buffer("table_meta", torch.tensor(metadata, dtype=torch.long), persistent=False)
+        self.register_buffer("weight_tiles", torch.tensor(tiles, dtype=torch.int32), persistent=False)
+        self.register_buffer("is_evo", torch.tensor([t.group == "evo_branch" for t in selected],
+                                                   dtype=torch.bool), persistent=False)
+        # Multi-query bottleneck pooling preserves a q * b dimensional representation into d_model
+        # while keeping the 109 modality input tables compact and independent of d_model.
+        self.pool_query = nn.Parameter(torch.randn(cfg.n_pool_heads, q, b // cfg.n_pool_heads) * 0.2)
+        self.pool_kv = nn.Linear(b, 2 * b, bias=False)
+        self.pool_out = nn.Linear(q * b, d)
         self.pool_norm = nn.RMSNorm(d)
-        self.missing_gene = nn.Parameter(torch.randn(d) * 0.02)
-        self.dosage_proj = nn.Linear(4, d, bias=False)
+        self.missing_gene = nn.Parameter(torch.randn(b) * 0.02)
+        self.dosage_film = nn.Linear(4, 2 * d, bias=False)
+        nn.init.zeros_(self.dosage_film.weight)
         self.mode_emb = nn.Embedding(n_modes, d)
         self.prototypes = nn.Parameter(torch.randn(cfg.n_slots, d) * 0.4)
-        self.species = nn.Embedding(n_species, d)
-        self.cohort = nn.Embedding(n_cohorts, d)
-        self.clade = nn.Embedding(n_clades, d)
-        self.branch = nn.Embedding(n_clades * n_branches, d)
-        self.n_branches = n_branches
-        self.omics_proj = nn.Linear(omics_dim, d, bias=False) if omics_dim else None
-        self.context_film = nn.Linear(d, 2 * d)
+        self.species = nn.Embedding(n_species, b)
+        self.cohort = nn.Embedding(n_cohorts, b)
+        n_clades = len(branches_by_clade)
+        self.clade = nn.Embedding(n_clades, b)
+        offsets = []
+        total_branches = 0
+        for count in branches_by_clade:
+            offsets.append(total_branches)
+            total_branches += int(count)
+        self.total_branches = max(1, total_branches)
+        self.register_buffer("branch_offsets", torch.tensor(offsets, dtype=torch.long), persistent=False)
+        self.branch_emb = nn.Embedding(self.total_branches, cfg.branch_rank)
+        self.branch_up = nn.Linear(cfg.branch_rank, b, bias=False)
+        self.register_buffer("observed_species", torch.tensor(observed_species, dtype=torch.bool), persistent=False)
+        self.cell_q = nn.Linear(d, b, bias=False)
+        self.cell_kv = nn.Linear(b + 4, 2 * b, bias=False)
+        self.cell_out = nn.Linear(b, d)
+        nn.init.zeros_(self.cell_out.weight)
+        nn.init.zeros_(self.cell_out.bias)
+        self.context_film = nn.Linear(b, 2 * d)
         self.context_norm = nn.RMSNorm(d)
         with torch.no_grad():
             self.mode_emb.weight.mul_(0.02)
+            self.species.weight.mul_(0.02)
+            self.cohort.weight.mul_(0.02)
+            self.clade.weight.mul_(0.02)
+            self.branch_emb.weight.mul_(0.02)
+
+    def branch_flat_index(self, clade: Tensor, branch: Tensor) -> Tensor:
+        return self.branch_offsets[clade.long()] + branch.long()
 
     def modality_keep(self) -> Tensor:
         n = len(self.modalities)
@@ -97,8 +146,45 @@ class StrictBioEncoder(nn.Module):
         if not self.training:
             return torch.ones(n, dtype=torch.bool, device=device)
         drop_evo = torch.rand((), device=device) < self.cfg.cross_clade_drop_prob
-        evo = torch.tensor([m.group == "evo_branch" for m in self.modalities], device=device, dtype=torch.bool)
-        return (~(evo & drop_evo)) & (torch.rand(n, device=device) >= self.cfg.modality_dropout)
+        return (~(self.is_evo & drop_evo)) & (torch.rand(n, device=device) >= self.cfg.modality_dropout)
+
+    def _pool_gene_features(
+        self,
+        genes: Tensor,
+        *,
+        keep: Tensor | None = None,
+        masked_clade: str | int | None = None,
+        masked_branch_idx: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        flat = genes.reshape(-1).long()
+        if keep is None:
+            keep = self.modality_keep()
+        if self.modalities:
+            if (supports_cuda_kernels(flat) and self.values.dtype == torch.float16
+                    and all(p.dtype == torch.float32 for m in self.modalities
+                            for p in (m.proj.weight, m.proj.bias, m.norm.weight, m.embedding))
+                    and (not torch.is_autocast_enabled("cuda") or torch.get_autocast_dtype("cuda") == torch.bfloat16)):
+                tokens, valid = fused_modality_project(self, flat, keep, masked_clade, masked_branch_idx)
+            else:
+                tokens, present = zip(*(
+                    m(flat, masked_branch_idx if m.group == "evo_branch" and m.clade == masked_clade else None,
+                      self.rows[i], self.values.narrow(0, offset, count * width).view(count, width))
+                    for i, (m, (offset, count, width)) in enumerate(zip(self.modalities, self.table_shapes))
+                ))
+                tokens = torch.stack(tokens, dim=1)
+                valid = torch.stack(present, dim=1) & keep
+            # The null token participates only when no measured modality is available.
+            tokens = torch.cat((tokens, self.missing_gene.to(tokens).expand(flat.numel(), 1, -1)), dim=1)
+            valid = torch.cat((valid, ~valid.any(dim=1, keepdim=True)), dim=1)
+            h = self.cfg.n_pool_heads
+            k, v = self.pool_kv(tokens).unflatten(-1, (2, h, -1)).permute(2, 0, 3, 1, 4).unbind()
+            q = self.pool_query.to(k).expand(flat.numel(), -1, -1, -1)
+            pooled = F.scaled_dot_product_attention(q, k, v, attn_mask=valid[:, None, None, :])
+            # (N, H, Q, Dh) -> (N, Q, H, Dh) -> (N, Q * b)
+            pooled = pooled.transpose(1, 2).reshape(flat.numel(), -1)
+        else:
+            pooled = self.missing_gene.expand(flat.numel(), self.cfg.n_pool_queries, -1).reshape(flat.numel(), -1)
+        return pooled, flat
 
     def gene_ops(
         self,
@@ -109,59 +195,87 @@ class StrictBioEncoder(nn.Module):
         masked_branch_idx: Tensor | None = None,
     ) -> Tensor:
         shape = genes.shape
-        flat = genes.reshape(-1).long()
-        if keep is None:
-            keep = self.modality_keep()
-        if self.modalities:
-            tokens, present = zip(*(
-                m(flat, masked_branch_idx if m.group == "evo_branch" and m.clade == masked_clade else None)
-                for m in self.modalities
-            ))
-            tokens = torch.stack(tokens, dim=1)
-            valid = torch.stack(present, dim=1) & keep
-            # The null token participates only when no measured modality is available.
-            tokens = torch.cat((tokens, self.missing_gene.to(tokens).expand(flat.numel(), 1, -1)), dim=1)
-            valid = torch.cat((valid, ~valid.any(dim=1, keepdim=True)), dim=1)
-            h = self.cfg.n_heads
-            k, v = self.pool_kv(tokens).unflatten(-1, (2, h, -1)).permute(2, 0, 3, 1, 4).unbind()
-            q = self.pool_query.to(k).expand(flat.numel(), -1, -1, -1)
-            pooled = F.scaled_dot_product_attention(q, k, v, attn_mask=valid[:, None, None, :])
-            result = self.pool_norm(self.pool_out(pooled.flatten(1))).to(pooled.dtype)
-        else:
-            result = self.missing_gene.expand(flat.numel(), -1)
+        pooled, flat = self._pool_gene_features(
+            genes, keep=keep, masked_clade=masked_clade, masked_branch_idx=masked_branch_idx,
+        )
+        return self.project_genes(pooled, flat).reshape(*shape, self.cfg.d_model)
+
+    def project_genes(self, pooled: Tensor, genes: Tensor) -> Tensor:
+        result = self.pool_norm(self.pool_out(pooled)).to(pooled.dtype)
+        return torch.where(genes[..., None] >= 0, result, 0)
+
+    def gene_codes(
+        self,
+        genes: Tensor,
+        *,
+        keep: Tensor | None = None,
+    ) -> Tensor:
+        """Compact bottleneck gene codes for landmarks and the EMA teacher."""
+        shape = genes.shape
+        pooled, flat = self._pool_gene_features(genes, keep=keep)
+        result = pooled.reshape(flat.numel(), self.cfg.n_pool_queries, self.cfg.enc_dim).mean(dim=1)
+        result = F.rms_norm(result, (self.cfg.enc_dim,)).to(pooled.dtype)
         result = torch.where(flat[:, None] >= 0, result, 0)
-        return result.reshape(*shape, self.cfg.d_model)
+        return result.reshape(*shape, self.cfg.enc_dim)
 
     def with_dosage(self, u: Tensor, dosage: Tensor, has_dosage: Tensor) -> Tensor:
-        dosage = torch.where(has_dosage[..., None], dosage, 0)
-        return u + self.dosage_proj(dosage.to(self.dosage_proj.weight.dtype)).to(u.dtype)
+        present = has_dosage[..., None]
+        values = torch.where(present, dosage, 0).to(self.dosage_film.weight.dtype)
+        scale, shift = self.dosage_film(values).to(u.dtype).chunk(2, dim=-1)
+        return torch.where(present, u * (1 + scale.tanh()) + shift, u)
 
-    @staticmethod
-    def intervention_sum(genes: Tensor, operators: Tensor) -> Tensor:
-        """Canonical set order and duplicate elimination, including padded and empty sets."""
-        ids, order = genes.sort(dim=-1, stable=True)
-        ordered = operators.gather(-2, order[..., None].expand_as(operators))
-        unique = (ids >= 0) & torch.cat((torch.ones_like(ids[..., :1], dtype=torch.bool),
-                                       ids[..., 1:] != ids[..., :-1]), dim=-1)
-        return torch.where(unique[..., None], ordered, 0).sum(dim=-2)
+    def context_vector(self, species: Tensor, cohort: Tensor) -> Tensor:
+        seen = self.observed_species[species.long()]
+        return torch.where(seen[:, None], self.species(species.long()) + self.cohort(cohort.long()), 0)
 
-    def context_vector(self, species: Tensor, cohort: Tensor, omics: Tensor, has_omics: Tensor) -> Tensor:
-        context = self.species(species.long())
-        if self.omics_proj is None:
-            return context + self.cohort(cohort.long())
-        measured = self.omics_proj(torch.where(has_omics[..., None], omics, 0).to(self.omics_proj.weight.dtype))
-        return context + torch.where(has_omics[..., None], measured, self.cohort(cohort.long()).to(measured.dtype))
-
-    def slots(self, context: Tensor) -> Tensor:
+    def slots(self, context: Tensor, residual: Tensor | None = None) -> Tensor:
         scale, shift = self.context_film(context).chunk(2, dim=-1)
-        base = self.prototypes.to(scale)
-        return self.context_norm(base * (1 + scale.tanh().unsqueeze(-2)) + shift.unsqueeze(-2)).to(scale.dtype)
+        z = self.prototypes.to(scale) * (1 + scale.tanh().unsqueeze(-2)) + shift.unsqueeze(-2)
+        if residual is not None:
+            z = z + residual.to(z)
+        z = self.context_norm(z).to(scale.dtype)
+        n = self.cfg.rollout_slots
+        if n is not None and n != self.cfg.n_slots:
+            z = z.unflatten(1, (n, -1)).mean(dim=2)
+        return z
+
+    def cell_slots(self, species, cohort, panel_ids, panel_dosage, cell_inverse, *, change=None, keep=None):
+        context = self.context_vector(species, cohort)
+        if change is not None:
+            context = context + change
+        if not panel_ids.numel():
+            return self.slots(context)
+        genes, lookup = torch.unique(panel_ids, return_inverse=True)
+        if keep is None:
+            keep = self.modality_keep()
+        # Many cells share landmarks. Encode each once, bounding the activation
+        # size even for batches covering most of the split-zero gene universe.
+        if self.cfg.grad_checkpoint and torch.is_grad_enabled() and genes.numel() > 2048:
+            codes = torch.cat([checkpoint(self.gene_codes, g, keep=keep, use_reentrant=False)
+                               for g in genes.split(2048)])
+        else:
+            codes = torch.cat([self.gene_codes(g, keep=keep) for g in genes.split(2048)])
+        features = torch.cat((codes[lookup], panel_dosage.to(codes)), dim=-1)
+        heads = self.cfg.n_pool_heads
+        k, v = self.cell_kv(features).unflatten(-1, (2, heads, -1)).permute(2, 0, 3, 1, 4).unbind()
+        q = self.cell_q(self.prototypes).unflatten(-1, (heads, -1)).transpose(0, 1)
+        valid = panel_ids >= 0
+        measured = valid.any(1)
+        # Give empty panels a finite attention row and discard the entire
+        # projected residual, including its learned bias, for those cells.
+        valid = valid | ~measured[:, None]
+        attended = F.scaled_dot_product_attention(q.expand(len(k), -1, -1, -1), k, v,
+                                                  attn_mask=valid[:, None, None, :])
+        residual = self.cell_out(attended.transpose(1, 2).flatten(2))
+        residual = torch.where(measured[:, None, None], residual, 0)
+        return self.slots(context, residual[cell_inverse])
 
     def somatic_slots(self, cohort: Tensor) -> Tensor:
         return self.slots(self.cohort(cohort.long()))
 
     def evolutionary_slots(self, clade: Tensor, branch: Tensor) -> Tensor:
-        return self.slots(self.clade(clade.long()) + self.branch(clade.long() * self.n_branches + branch.long()))
+        br = self.branch_up(self.branch_emb(self.branch_flat_index(clade, branch)))
+        return self.slots(self.clade(clade.long()) + br)
 
 
 def sigreg_u(operators: Tensor, n_proj: int = 24, valid: Tensor | None = None) -> Tensor:

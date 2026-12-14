@@ -1,5 +1,7 @@
 # Draft Comparison & Choice (`figure_a.js` vs `figure_b.js`)
 
+> This document describes the archived particle-based schematic. For the current model, see [Principia architecture](facts.md).
+
 Both concepts were rendered at 300 dpi (`figure/out/principia_a.png`, `figure/out/principia_b.png`) and inspected at print size and 360 px thumbnail size alongside `tools/check.mjs` diagnostics.
 
 ## Draft A (`figure/figure_a.js`) — Unrolled `K`-Loop Pipeline + Aligned Cooling/Drift Trace + Block Zoom

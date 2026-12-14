@@ -1,7 +1,7 @@
 """Null and shortcut controls across all benchmark tracks (main, xspecies, xmech, xkingdom, loao).
 
 Controls explicitly audit benchmark shortcut resistance:
-  - `random`: uniform Gaussian noise (target 0.500 across all axes)
+  - `random`: standard Gaussian noise (target 0.500 across all axes)
   - `single_fitness_only`: -(fit_a + fit_b) (exposes single-gene essentiality confounding)
   - `min_expr_pan`: pan-cancer min(expr_A, expr_B) (exposes unexpressed-gene confounding)
   - `marginal_ridge`: Ridge on single-gene marginals (A+B, min, max; ZERO pair-interaction features!)
@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import numpy as np
 import polars as pl
+from _common import reference_args, reference_folds
 from sklearn.linear_model import Ridge
 
-from sl.ancestry import LOAO_FOLDS, build_loao_splits, combine_loao_folds, evaluate_loao_fold
-from sl.data import ALL_SPECIES, DATA_DIR, load_split
-from sl.eval import _fmt_num, evaluate, save_result
+from sl.ancestry import combine_loao_folds, evaluate_loao_fold
+from sl.data import ALL_SPECIES, DATA_DIR
+from sl.eval import _fmt_num, evaluate_df, save_result
 from sl.features import load_gene_embeddings, load_gene_sets, load_pair_edges
 
 
@@ -89,8 +90,8 @@ def _build_marginal_X(
     ex_mean: np.ndarray,
 ) -> np.ndarray:
     ga, gb = df["gene_a"].to_list(), df["gene_b"].to_list()
-    fa = df["fit_a"].fill_null(0.0).to_numpy().astype(np.float64)
-    fb = df["fit_b"].fill_null(0.0).to_numpy().astype(np.float64)
+    fa = df["fit_a"].fill_null(0.0).fill_nan(0.0).to_numpy().astype(np.float64)
+    fb = df["fit_b"].fill_null(0.0).fill_nan(0.0).to_numpy().astype(np.float64)
     c = cache[sp]
     ppi_d, str_d, par_d, go = c["ppi_d"], c["str_d"], c["par_d"], c["go"]
 
@@ -191,61 +192,42 @@ def _print_row(track: str, name: str, res: dict) -> None:
 
 
 def run_controls() -> None:
-    build_loao_splits(force=False)
+    args = reference_args(controls=True)
     cache = _load_species_caches(list(ALL_SPECIES))
     ex_g, ex_mean = _load_human_pan_expr()
-    rng = np.random.default_rng(0)
-
-    meta = {
-        "random": ("control", "n/a", "Uniform Gaussian random scores"),
-        "single_fitness_only": ("control", "n/a", "Single-gene fitness sum -(fit_a + fit_b)"),
-        "min_expr_pan": ("control", "n/a", "Context-blind pan-cancer min(expr_A, expr_B) (zero pair info)"),
-        "marginal_ridge": ("control", "n/a", "Ridge on single-gene marginals (fit, degree, GO, paralog count, expr; ZERO pair feats)"),
-        "bio_prior": ("control", "n/a", "Label-free similarity prior: paralog + PPI + GO Jaccard + ESM-C 6B cosine"),
+    notes = {
+        "random": "Standard Gaussian random scores",
+        "single_fitness_only": "Single-gene fitness sum -(fit_a + fit_b)",
+        "min_expr_pan": "Context-blind pan-cancer min(expr_A, expr_B)",
+        "marginal_ridge": "Ridge on sums and extrema of single-gene marginals",
+        "bio_prior": "Label-free similarity prior using paralogy, PPI, GO and ESM-C 6B cosine",
     }
-
-    for track, tr_split, te_split in (
-        ("main", "train", "test"),
-        ("xspecies", "xspecies_train", "xspecies_test"),
-        ("xmech", "xmech_train", "xmech_test"),
-        ("xkingdom", "xkingdom_train", "xkingdom_test"),
-    ):
-        tr = load_split(tr_split)
-        te = load_split(te_split)
-        preds_map = {
+    folds = {k: {} for k in notes}
+    for key, split, tr, _, te in reference_folds(args):
+        # Stable across runs that request different subsets of tracks.
+        rng = np.random.default_rng([ord(c) for c in key])
+        scores = {
             "random": rng.standard_normal(len(te)),
-            "single_fitness_only": -(te["fit_a"].fill_null(0.0).to_numpy() + te["fit_b"].fill_null(0.0).to_numpy()),
+            "single_fitness_only": -sum(te[k].fill_null(0.0).fill_nan(0.0).to_numpy() for k in ("fit_a", "fit_b")),
             "min_expr_pan": _score_min_expr_pan(te, ex_g, ex_mean),
             "marginal_ridge": _score_marginal_ridge(tr, te, cache, ex_g, ex_mean),
             "bio_prior": _score_bio_prior_df(te, cache),
         }
-        print(f"\n=== CONTROLS: {track.upper()} ===")
-        for name, pr in preds_map.items():
-            res = evaluate(pr, split=te_split, boot=0)
-            fam, yr, notes = meta[name]
-            save_result(name, res, family=fam, year=yr, notes=notes, track=track)
-            _print_row(track, name, res)
-
-    # LOAO 3-fold controls
-    print("\n=== CONTROLS: LOAO ===")
-    loao_folds: dict[str, dict[str, dict]] = {k: {} for k in meta}
-    for held_out, tr_s, _, te_s in LOAO_FOLDS:
-        tr = load_split(tr_s)
-        te = load_split(te_s)
-        pmap = {
-            "random": rng.standard_normal(len(te)),
-            "single_fitness_only": -(te["fit_a"].fill_null(0.0).to_numpy() + te["fit_b"].fill_null(0.0).to_numpy()),
-            "min_expr_pan": _score_min_expr_pan(te, ex_g, ex_mean),
-            "marginal_ridge": _score_marginal_ridge(tr, te, cache, ex_g, ex_mean),
-            "bio_prior": _score_bio_prior_df(te, cache),
-        }
-        for name, pr in pmap.items():
-            loao_folds[name][held_out] = evaluate_loao_fold(pr, split=te_s)
-    for name, folds in loao_folds.items():
-        res = combine_loao_folds(folds)
-        fam, yr, notes = meta[name]
-        save_result(name, res, family=fam, year=yr, notes=notes, track="loao")
-        _print_row("loao", name, res)
+        for name, pred in scores.items():
+            frame = te.select("row_id").with_columns(pl.Series("pred", pred))
+            if args.save_preds_dir:
+                frame.write_parquet(args.save_preds_dir / f"{name}_{key}_{args.split}_preds.parquet")
+            if key.startswith("loao_"):
+                folds[name][key[-3:].upper()] = evaluate_loao_fold(frame, split)
+            else:
+                res = evaluate_df(te, frame, split_name=split)
+                save_result(name, res, family="control", notes=notes[name], track=key)
+                _print_row(key, name, res)
+    if "loao" in args.tracks:
+        for name, by_ancestry in folds.items():
+            res = combine_loao_folds(by_ancestry)
+            save_result(name, res, family="control", notes=notes[name], track="loao")
+            _print_row("loao", name, res)
 
 
 if __name__ == "__main__":

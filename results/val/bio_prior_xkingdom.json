@@ -1,0 +1,93 @@
+{
+  "split": "xkingdom_target_val",
+  "headline": {
+    "sl_score": 0.48509941299514847,
+    "pathway": 0.5618654926569636,
+    "polarity": 0.4083333333333333,
+    "context": null,
+    "paralog": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "auroc": 0.5787443693693693,
+    "mf_auroc": 0.5787443693693693,
+    "auprc": 0.010118382568453503,
+    "lift_1pct": 0.0,
+    "spearman": 0.03423699323711332,
+    "active_axes": [
+      "pathway",
+      "polarity"
+    ],
+    "n_active_axes": "2/4"
+  },
+  "species": {
+    "bsub": {
+      "sl_score": 0.48509941299514847,
+      "pathway": 0.5618654926569636,
+      "quad_acc": 0.7586206896551724,
+      "anchor_auroc": 0.5434245104407667,
+      "polarity": 0.4083333333333333,
+      "context": null,
+      "paralog": null,
+      "auroc": 0.5787443693693693,
+      "mf_auroc": 0.5787443693693693,
+      "auprc": 0.010118382568453503,
+      "lift_1pct": 0.0,
+      "spearman": 0.03423699323711332,
+      "n_screens": 1,
+      "n_studies": 1,
+      "pos": 24,
+      "active_axes": [
+        "pathway",
+        "polarity"
+      ],
+      "n_active_axes": "2/4"
+    }
+  },
+  "context_switching": {
+    "context": null,
+    "sw_auroc": null,
+    "sw_rho": null,
+    "n_switch_pairs": 0,
+    "context_diag": {
+      "sw_auroc_para": null,
+      "sw_auroc_nonpara": null,
+      "sw_rho_para": null,
+      "sw_rho_nonpara": null,
+      "n_switch_para": 0,
+      "n_switch_nonpara": 0
+    }
+  },
+  "n_screens": 1,
+  "screens": {
+    "bsub:koo2025:168": {
+      "species": "bsub",
+      "source": "koo2025",
+      "context": "168",
+      "n": 2984,
+      "pos": 24,
+      "pathway": 0.5618654926569636,
+      "quad_acc": 0.7586206896551724,
+      "anchor_auroc": 0.5434245104407667,
+      "n_quads": 29,
+      "n_anchors": 28,
+      "path_pos": 22,
+      "polarity": 0.4083333333333333,
+      "pol_pos": 10,
+      "paralog": null,
+      "para_pos": 2,
+      "auroc": 0.5787443693693693,
+      "mf_auroc": 0.5787443693693693,
+      "auprc": 0.010118382568453503,
+      "lift_1pct": 0.0,
+      "spearman": 0.03423699323711332
+    }
+  },
+  "paralog_sensitivity": {},
+  "name": "bio_prior",
+  "track": "xkingdom",
+  "uses_text_fm": false,
+  "family": "control",
+  "year": "",
+  "paper": "",
+  "notes": "Label-free similarity prior using paralogy, PPI, GO and ESM-C 6B cosine"
+}

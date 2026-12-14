@@ -1,5 +1,5 @@
-"""Pure-biology recurrent world models and experiment tools."""
+"""Pure-biology recurrent world models for genetic interaction prediction."""
 
-from .config import CONFIGS, PrincipiaV2Config
+from .config import CONFIGS, PrincipiaConfig
 
-__all__ = ["CONFIGS", "PrincipiaV2Config"]
+__all__ = ["CONFIGS", "PrincipiaConfig"]

@@ -161,7 +161,7 @@ class LatentEpistasisEnv:
             neu_idx = np.flatnonzero((ep.labels == 0) & (gi == 0))
             n_pos = min(len(pos_idx), max(self.min_pos, self.pool_size // 8))
             n_neg_tot = min(len(pgi_idx) + len(neu_idx), self.pool_size - n_pos)
-            n_pgi = min(len(pgi_idx), max(0, int(round(0.30 * n_neg_tot))))
+            n_pgi = min(len(pgi_idx), max(0, round(0.30 * n_neg_tot)))
             n_neu = min(len(neu_idx), n_neg_tot - n_pgi)
             parts = [self.rng.choice(pos_idx, size=n_pos, replace=False)]
             if n_pgi > 0:

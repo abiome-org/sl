@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """SLxGO+ (Baskar et al., bioRxiv 2026): Network-Independent GO Semantics + Cell-Line Transcriptomics.
 
 Faithful to the latest SLxGO+ paper:
@@ -14,9 +13,9 @@ Faithful to the latest SLxGO+ paper:
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import sys
 import warnings
+from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("OMP_NUM_THREADS", "8")
@@ -29,17 +28,17 @@ if str(ROOT / "src") not in sys.path:
 if str(ROOT / "models") not in sys.path:
     sys.path.insert(0, str(ROOT / "models"))
 
-from lightgbm import LGBMClassifier, LGBMRegressor
 import numpy as np
 import polars as pl
 import scipy.sparse as sp_mat
+import torch
+import torch.nn.functional as F
+from _common import run_standard_tracks, sample_signed_training_pairs
+from lightgbm import LGBMClassifier, LGBMRegressor
 from scipy.special import logit as sp_logit
 from sklearn.decomposition import TruncatedSVD
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+from torch import nn
 
-from _common import run_standard_tracks, sample_signed_training_pairs
 from sl.data import ALL_SPECIES
 from sl.features import (
     HumanCellContext,

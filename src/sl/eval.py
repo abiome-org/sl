@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from scipy.stats import rankdata, spearmanr
 
 from sl.data import HEADLINE_SPECIES, HUMAN_EXPR_MIN_THRESHOLD, REPO_ROOT, load_split
 
-RESULTS_DIR = REPO_ROOT / "results"
+RESULTS_DIR = Path(os.environ.get("SLB_RESULTS_DIR", REPO_ROOT / "results")).expanduser().resolve()
 MIN_POS = 5
 MIN_NEG = 20
 # Non-human species carry far fewer annotated paralog SL pairs than human; 15 positives silently
@@ -21,6 +22,13 @@ MIN_NEG = 20
 MIN_PARA_POS_NONHUMAN = 10
 CAP_STUDY_SHARE = 0.35
 AXES = ("pathway", "polarity", "context", "paralog")
+RESULT_SPLITS = {
+    "val": {"main": "val", "human": "human_val", "loao": "loao_target_val"},
+    "test": {"main": "test", "human": "human_test", "loao": "loao_3fold"},
+}
+for _track in ("xspecies", "xmech", "xkingdom"):
+    RESULT_SPLITS["val"][_track] = f"{_track}_target_val"
+    RESULT_SPLITS["test"][_track] = f"{_track}_test"
 
 
 def active_axes(block: dict[str, Any]) -> list[str]:
@@ -96,68 +104,83 @@ def weighted_auroc(y: np.ndarray, s: np.ndarray, w: np.ndarray) -> float:
     return _weighted_auroc_presorted(is_pos, starts, w_arr[m][order])
 
 
-def _prepare_matched_2d_bins(
-    y: np.ndarray,
-    s: np.ndarray,
-    c1: np.ndarray,
-    c2: np.ndarray,
-    oa: np.ndarray,
-    ob: np.ndarray,
-    bin_grid: tuple[int, ...] = (10, 6, 4, 3, 2),
-) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Precompute 2D quantile bins and per-bin sorted state matching `matched_2d_auroc`."""
-    valid = np.isfinite(c1) & np.isfinite(c2)
-    if valid.sum() < MIN_POS + MIN_POS:
-        order, is_pos, starts = _presort_auroc_state(y, s)
-        return [(oa[order], ob[order], is_pos, starts)]
-    a = c1[valid]
-    b = c2[valid]
-    yv = y[valid]
-    sv = s[valid]
-    oav = oa[valid]
-    obv = ob[valid]
-    tot_pos = int(yv.sum())
-    if tot_pos == 0 or tot_pos == len(yv):
+def matched_2d_groups(y, c1, c2, bin_grid=(10, 6, 4, 3, 2)):
+    """Return row indices for within-bin comparisons, or None for the scorer's unmatched fallback."""
+    valid = np.flatnonzero(np.isfinite(c1) & np.isfinite(c2))
+    if len(valid) < 2 * MIN_POS:
+        return None
+    labels = y[valid].astype(bool)
+    pos = labels.sum()
+    if pos == 0 or pos == len(valid):
         return []
 
-    def qbin(v: np.ndarray, k: int) -> np.ndarray:
-        qs = np.unique(np.quantile(v, np.linspace(0, 1, k + 1)[1:-1]))
-        return np.searchsorted(qs, v, side="right")
+    def qbin(values, k):
+        edges = np.unique(np.quantile(values[valid], np.linspace(0, 1, k + 1)[1:-1]))
+        return np.searchsorted(edges, values[valid], side="right")
 
-    grid = tuple(k for k in bin_grid if k <= (4 if tot_pos < 15 else 10)) or (2,)
-    best_bins: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None = None
-    for k in grid:
-        bins = qbin(a, k) * (k + 1) + qbin(b, k)
-        cur_bins: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
-        matched_pos = 0
-        for bv in np.unique(bins):
-            m = bins == bv
-            yb = yv[m]
-            p = int(yb.sum())
-            q = len(yb) - p
-            if p > 0 and q > 0:
-                order, is_pos, starts = _presort_auroc_state(yb, sv[m])
-                cur_bins.append((oav[m][order], obv[m][order], is_pos, starts))
-                matched_pos += p
-        if cur_bins:
-            best_bins = cur_bins
-            if matched_pos >= 0.5 * tot_pos:
-                return best_bins
-    if best_bins is not None:
-        return best_bins
-    order, is_pos, starts = _presort_auroc_state(y, s)
-    return [(oa[order], ob[order], is_pos, starts)]
+    best = None
+    for k in tuple(k for k in bin_grid if k <= (4 if pos < 15 else 10)) or (2,):
+        bins = qbin(c1, k) * (k + 1) + qbin(c2, k)
+        order = np.argsort(bins, kind="stable")
+        groups = np.split(order, np.flatnonzero(np.diff(bins[order])) + 1)
+        matched = [idx for idx in groups if labels[idx].any() and not labels[idx].all()]
+        if matched:
+            best = [valid[idx] for idx in matched]
+            if sum(labels[idx].sum() for idx in matched) >= 0.5 * pos:
+                break
+    return best
+
+
+def _paralog_sensitivity(y, pred, fit, covariate, family):
+    """Restrict the existing matching bins to contrasts inside one orthogroup."""
+    groups = matched_2d_groups(y, fit, covariate)
+    total, within, positives, wins = 0, 0, 0, 0.
+    represented = set()
+    # The ordinary scorer may fall back to unmatched AUROC. Such screens
+    # cannot establish a family effect conditional on matched covariates.
+    for idx in groups or ():
+        pos = y[idx] == 1
+        total += int(pos.sum() * (~pos).sum())
+        f = family[idx]
+        for group in np.intersect1d(f[pos], f[~pos]):
+            sub = idx[f == group]
+            n = int(y[sub].sum())
+            pairs = n * (len(sub) - n)
+            wins += fast_auroc(y[sub], pred[sub]) * pairs
+            positives += n
+            within += pairs
+            represented.add(group)
+    return {"within_auc": wins / within if within else float("nan"),
+            "within_pos": positives, "within_comparisons": within, "matched_comparisons": total}, represented
+
+
+def _prepare_matched_2d_bins(y, s, c1, c2, oa, ob, bin_grid=(10, 6, 4, 3, 2)):
+    """Cache per-bin score order for weighted bootstrap AUROC."""
+    groups = matched_2d_groups(y, c1, c2, bin_grid)
+    result = []
+    for idx in ([np.arange(len(y))] if groups is None else groups):
+        order, is_pos, starts = _presort_auroc_state(y[idx], s[idx])
+        result.append((oa[idx][order], ob[idx][order], is_pos, starts))
+    return result
+
+
+def _group_weights(mult, a, b, *, distinct):
+    # The benchmark weights each endpoint. For the distinct-cluster
+    # sensitivity analysis, a paralog pair in one group is sampled once.
+    weights = mult[a] * (np.where(a == b, 1, mult[b]) if distinct else mult[b])
+    return weights.astype(np.float64)
 
 
 def _eval_weighted_matched_bins(
     bins_state: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     mult: np.ndarray,
+    distinct: bool = False,
 ) -> float:
     """Evaluate weighted stratified 2D-matched AUROC from pre-sorted bin state."""
     num = 0.0
     den = 0.0
     for oa_b, ob_b, is_pos_b, starts_b in bins_state:
-        w_b = (mult[oa_b] * mult[ob_b]).astype(np.float64)
+        w_b = _group_weights(mult, oa_b, ob_b, distinct=distinct)
         w_pos = float(w_b[is_pos_b].sum())
         w_neg = float(w_b.sum()) - w_pos
         if w_pos > 0.0 and w_neg > 0.0:
@@ -203,7 +226,7 @@ def lift_at_frac(y: np.ndarray, s: np.ndarray, frac: float = 0.01) -> float:
     n = len(y)
     if pos == 0 or n == 0:
         return float("nan")
-    k = max(1, int(round(n * frac)))
+    k = max(1, round(n * frac))
     top = np.argpartition(-s, k - 1)[:k]
     return float((y[top].mean()) / (pos / n))
 
@@ -220,41 +243,14 @@ def matched_2d_auroc_rows(
     The bin grid is chosen from labels and covariates only, so all rows share one binning.
     """
     S = np.atleast_2d(S)
-    valid = np.isfinite(c1) & np.isfinite(c2)
-    if valid.sum() < MIN_POS + MIN_POS:
+    groups = matched_2d_groups(y, c1, c2, bin_grid)
+    if groups is None:
         return auroc_rows(y, S)
-    a = c1[valid]
-    b = c2[valid]
-    yv, sv = y[valid], S[:, valid]
-    tot_pos = int(yv.sum())
-    if tot_pos == 0 or tot_pos == len(yv):
+    if not groups:
         return np.full(S.shape[0], np.nan)
-
-    def qbin(v: np.ndarray, k: int) -> np.ndarray:
-        qs = np.unique(np.quantile(v, np.linspace(0, 1, k + 1)[1:-1]))
-        return np.searchsorted(qs, v, side="right")
-
-    grid = tuple(k for k in bin_grid if k <= (4 if tot_pos < 15 else 10)) or (2,)
-    best: np.ndarray | None = None
-    for k in grid:
-        bins = qbin(a, k) * (k + 1) + qbin(b, k)
-        num = np.zeros(S.shape[0])
-        den = 0.0
-        matched_pos = 0
-        for bv in np.unique(bins):
-            m = bins == bv
-            yb = yv[m]
-            p = int(yb.sum())
-            q = len(yb) - p
-            if p > 0 and q > 0:
-                num += auroc_rows(yb, sv[:, m]) * (p * q)
-                den += p * q
-                matched_pos += p
-        if den > 0:
-            best = num / den
-            if matched_pos >= 0.5 * tot_pos:
-                return best
-    return best if best is not None else auroc_rows(y, S)
+    pos = [int(y[idx].sum()) for idx in groups]
+    weights = [p * (len(idx) - p) for p, idx in zip(pos, groups)]
+    return np.average([auroc_rows(y[idx], S[:, idx]) for idx in groups], axis=0, weights=weights)
 
 
 def matched_2d_auroc(
@@ -540,15 +536,17 @@ def _eval_context_switching(
     base = (
         df.select(["species", "source", "context", "gene_a", "gene_b"])
         .with_row_index("idx")
-        .join(multi_src, on=["species", "source"], how="inner")
+        .join(multi_src, on=["species", "source"], how="semi", maintain_order="left")
     )
-    pair_cnt = base.group_by(["species", "source", "gene_a", "gene_b"]).agg(
+    keys = ["species", "source", "gene_a", "gene_b"]
+    pair_cnt = base.group_by(keys).agg(
         pl.col("context").n_unique().alias("n_ctx")
     ).filter(pl.col("n_ctx") >= 4)
     if pair_cnt.height == 0:
         return empty
 
-    sub = base.join(pair_cnt.select(["species", "source", "gene_a", "gene_b"]), on=["species", "source", "gene_a", "gene_b"], how="inner")
+    # Paired draws must sum weights in the same order for both prediction sets.
+    sub = base.join(pair_cnt, on=keys, how="semi", maintain_order="left")
 
     track_og = oa_i is not None and ob_i is not None
     aucs_by_src: dict[str, list[tuple[float, float]]] = {}
@@ -558,7 +556,7 @@ def _eval_context_switching(
     diag: dict[str, list[tuple[float, float]]] = {"auc_para": [], "auc_nonpara": [], "rho_para": [], "rho_nonpara": []}
     n_sw = 0
     n_sw_para = 0
-    for (sp, src, ga, gb), grp in sub.group_by(["species", "source", "gene_a", "gene_b"]):
+    for (sp, src, ga, gb), grp in sub.group_by(keys, maintain_order=True):
         idx = grp["idx"].to_numpy()
         # Use non-positive-GI rows for binary SL switching, all rows for continuous -score Spearman
         y = y_all[idx]
@@ -640,29 +638,41 @@ def _eval_context_switching(
     return res
 
 
+def aligned_predictions(df: pl.DataFrame, preds: pl.DataFrame | np.ndarray) -> np.ndarray:
+    """Require one finite prediction for every row in the stated population."""
+    if isinstance(preds, pl.DataFrame):
+        if len(preds) != len(df) or preds["row_id"].n_unique() != len(df):
+            raise ValueError("Prediction row IDs must match the split one-to-one")
+        preds = df.select("row_id").join(
+            preds.select("row_id", pl.col("pred").cast(pl.Float64)),
+            on="row_id", how="left", maintain_order="left", validate="1:1",
+        )["pred"].to_numpy()
+    values = np.asarray(preds, dtype=np.float64)
+    if values.shape != (len(df),) or not np.isfinite(values).all():
+        raise ValueError(f"Expected one finite prediction for each of {len(df)} rows")
+    return values
+
+
 def evaluate_df(
     df: pl.DataFrame,
     preds: pl.DataFrame | np.ndarray,
-    split_name: str = "test",
+    split_name: str = "custom",
     boot: int = 0,
     seed: int = 0,
+    *,
+    bootstrap_groups: np.ndarray | None = None,
+    return_bootstrap: bool = False,
+    distinct_groups: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate predictions on any benchmark DataFrame with the 4-axis shortcut-resistant scorer."""
-    if isinstance(preds, np.ndarray):
-        if len(preds) != len(df):
-            raise ValueError(f"Expected {len(df)} predictions, got {len(preds)}")
-        pred_arr = np.asarray(preds, dtype=np.float64)
-    else:
-        joined = df.select("row_id").join(
-            preds.select(["row_id", pl.col("pred").cast(pl.Float64)]),
-            on="row_id",
-            how="left",
-        )
-        pred_arr = joined["pred"].to_numpy()
-        if np.isnan(pred_arr).any():
-            med = float(np.nanmedian(pred_arr)) if np.isfinite(pred_arr).any() else 0.0
-            pred_arr = np.nan_to_num(pred_arr, nan=med, posinf=1e6, neginf=-1e6)
-    pred_arr = np.nan_to_num(pred_arr, nan=0.0, posinf=1e6, neginf=-1e6)
+    """Evaluate predictions with the four-axis scorer and orthogroup bootstrap.
+
+    A shared sorted group universe and seed pair draws across models or ancestry
+    subsets. Returned bootstrap samples keep missing replicates as NaN so paired
+    differences retain their draw alignment.
+    Set distinct_groups to count repeated orthogroups once within a pair or
+    swap in a sensitivity analysis. The SLB endpoint weights remain the default.
+    """
+    pred_arr = aligned_predictions(df, preds)
 
     y_all = df["label"].to_numpy().astype(np.int8)
     gi_all = df["gi_class"].to_numpy().astype(np.int8) if "gi_class" in df.columns else y_all
@@ -677,6 +687,9 @@ def evaluate_df(
     df_idx = df.select(["species", "source", "context"]).with_row_index("idx")
     screens: dict[str, dict[str, Any]] = {}
     by_species: dict[str, list[dict[str, Any]]] = {}
+    family = df["og_a"].to_numpy() if "og_a" in df.columns else None
+    within: dict[str, list[dict[str, Any]]] = {}
+    represented: dict[str, set] = {}
 
     for (sp, src, ctx), grp in df_idx.group_by(["species", "source", "context"], maintain_order=True):
         idx = grp["idx"].to_numpy()
@@ -714,7 +727,8 @@ def evaluate_df(
         else:
             ex_ok = np.ones(len(idx), dtype=bool)
 
-        def _matched(ym: np.ndarray, pm: np.ndarray, fam: np.ndarray, fbm: np.ndarray, exm: np.ndarray) -> float:
+        def _matched(ym: np.ndarray, pm: np.ndarray, fam: np.ndarray, fbm: np.ndarray, exm: np.ndarray,
+                     has_expr: bool = has_expr) -> float:
             if has_expr and np.isfinite(exm).sum() >= MIN_POS + MIN_POS:
                 return matched_2d_auroc(ym, pm, np.minimum(fam, fbm), exm)
             return matched_fitness_auroc(ym, pm, fam, fbm)
@@ -751,6 +765,12 @@ def evaluate_df(
         min_para_pos = MIN_POS if sp == "human" else MIN_PARA_POS_NONHUMAN
         if para_pos >= min_para_pos and para_neg >= MIN_NEG:
             paralog = _matched(y[m_para], p[m_para], fa[m_para], fb[m_para], ex[m_para])
+            if family is not None:
+                control = ex if has_expr else np.maximum(fa, fb)
+                item, groups = _paralog_sensitivity(y[m_para], p[m_para], np.minimum(fa, fb)[m_para],
+                                                    control[m_para], family[idx[m_para]])
+                within.setdefault(sp, []).append({"source": src, **item})
+                represented.setdefault(sp, set()).update(groups)
         else:
             paralog = float("nan")
 
@@ -758,7 +778,7 @@ def evaluate_df(
             "species": sp,
             "source": src,
             "context": ctx,
-            "n": int(len(yb)),
+            "n": len(yb),
             "pos": pos_b,
             "pathway": pathway,
             "quad_acc": q_acc,
@@ -787,7 +807,7 @@ def evaluate_df(
         og_col_b = "og_b" if "og_b" in df.columns else "fam_b"
         oga = df[og_col].to_numpy()
         ogb = df[og_col_b].to_numpy()
-        uniq_ogs = np.unique(np.concatenate([oga, ogb]))
+        uniq_ogs = np.unique(np.concatenate([oga, ogb]) if bootstrap_groups is None else bootstrap_groups)
         n_uniq_ogs = len(uniq_ogs)
         og_to_i = {f: i for i, f in enumerate(uniq_ogs)}
         oa_i_all = np.array([og_to_i[f] for f in oga], dtype=np.int32)
@@ -865,6 +885,23 @@ def evaluate_df(
         "n_screens": len(screens),
         "screens": screens,
     }
+    if family is not None:
+        out["paralog_sensitivity"] = {
+            sp: {
+                "within_auc": _aggregate_by_study(rows, "within_auc", pos_key="within_pos"),
+                "within_comparisons": sum(r["within_comparisons"] for r in rows),
+                "matched_comparisons": sum(r["matched_comparisons"] for r in rows),
+                "orthogroups": len(represented[sp]),
+                "within_screens": sum(r["within_comparisons"] > 0 for r in rows),
+                "eligible_screens": len(rows),
+                "within_studies": len({r["source"] for r in rows if r["within_comparisons"]}),
+            } for sp, rows in within.items()
+        }
+
+    if boot > 0 and return_bootstrap and not present_hl:
+        # Preserve draw positions when a restricted ancestry subset has no eligible screens.
+        out["bootstrap_sl_scores"] = [float("nan")] * boot
+        out["bootstrap_axes"] = {k: [float("nan")] * boot for k in AXES}
 
     if boot > 0 and present_hl and oa_i_all is not None and ob_i_all is not None and n_uniq_ogs > 0:
         rng = np.random.default_rng(seed)
@@ -895,7 +932,8 @@ def evaluate_df(
             ex_ok = (np.isfinite(ex) & (ex >= HUMAN_EXPR_MIN_THRESHOLD)) if has_expr else np.ones(len(idx), dtype=bool)
 
             def _prep_matched(
-                ym: np.ndarray, pm: np.ndarray, fam: np.ndarray, fbm: np.ndarray, exm: np.ndarray, oam: np.ndarray, obm: np.ndarray
+                ym: np.ndarray, pm: np.ndarray, fam: np.ndarray, fbm: np.ndarray, exm: np.ndarray, oam: np.ndarray,
+                obm: np.ndarray, has_expr: bool = has_expr,
             ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
                 if has_expr and np.isfinite(exm).sum() >= MIN_POS + MIN_POS:
                     return _prepare_matched_2d_bins(ym, pm, np.minimum(fam, fbm), exm, oam, obm)
@@ -959,14 +997,16 @@ def evaluate_df(
 
         boot_aurocs: list[float] = []
         boot_sl_scores: list[float] = []
-        for _ in range(boot):
+        axis_draws = {key: np.full(boot, np.nan) for key in AXES}
+        paired_sl_scores = np.full(boot, np.nan)
+        for draw in range(boot):
             keep = rng.integers(0, n_uniq_ogs, size=n_uniq_ogs)
             mult = np.bincount(keep, minlength=n_uniq_ogs)
 
             sp_rows: dict[str, list[dict[str, Any]]] = {}
             for bs in boot_screens:
                 oa_b, ob_b, is_pos_b, starts_b = bs["bin_state"]
-                w_b = (mult[oa_b] * mult[ob_b]).astype(np.float64)
+                w_b = _group_weights(mult, oa_b, ob_b, distinct=distinct_groups)
                 w_pos = float(w_b[is_pos_b].sum())
                 w_neg = float(w_b.sum()) - w_pos
                 if w_pos < MIN_POS or w_neg < MIN_NEG:
@@ -977,41 +1017,46 @@ def evaluate_df(
                 b_path_pos = 0.0
                 if bs["path_meta"] is not None:
                     oa_p, ob_p, ip_p = bs["path_meta"]
-                    w_p = (mult[oa_p] * mult[ob_p]).astype(np.float64)
+                    w_p = _group_weights(mult, oa_p, ob_p, distinct=distinct_groups)
                     wp_pos = float(w_p[ip_p].sum())
                     wp_neg = float(w_p.sum()) - wp_pos
                     if wp_pos >= MIN_POS and wp_neg >= MIN_NEG:
                         b_path_pos = wp_pos
                         if bs["path_quads"] is not None:
                             qh, qa, qb, qc, qd = bs["path_quads"]
-                            wq = (mult[qa] * mult[qb] * mult[qc] * mult[qd]).astype(np.float64)
+                            if distinct_groups:
+                                wq = _group_weights(mult, qa, qb, distinct=True)
+                                wq *= np.where((qc == qa) | (qc == qb), 1, mult[qc])
+                                wq *= np.where((qd == qa) | (qd == qb) | (qd == qc), 1, mult[qd])
+                            else:
+                                wq = (mult[qa] * mult[qb] * mult[qc] * mult[qd]).astype(np.float64)
                             wqs = float(wq.sum())
                             if wqs > 0.0:
                                 b_path = float(np.dot(wq, qh) / wqs)
                         elif bs["path_bins"] is not None:
-                            b_path = _eval_weighted_matched_bins(bs["path_bins"], mult)
+                            b_path = _eval_weighted_matched_bins(bs["path_bins"], mult, distinct_groups)
 
                 b_pol = float("nan")
                 b_pol_pos = 0.0
                 if bs["pol_meta"] is not None and bs["pol_bins"] is not None:
                     oa_l, ob_l, ip_l = bs["pol_meta"]
-                    w_l = (mult[oa_l] * mult[ob_l]).astype(np.float64)
+                    w_l = _group_weights(mult, oa_l, ob_l, distinct=distinct_groups)
                     wl_sl = float(w_l[ip_l].sum())
                     wl_buf = float(w_l.sum()) - wl_sl
                     if wl_sl >= MIN_POS and wl_buf >= MIN_POS:
                         b_pol_pos = min(wl_sl, wl_buf)
-                        b_pol = _eval_weighted_matched_bins(bs["pol_bins"], mult)
+                        b_pol = _eval_weighted_matched_bins(bs["pol_bins"], mult, distinct_groups)
 
                 b_para = float("nan")
                 b_para_pos = 0.0
                 if bs["para_meta"] is not None and bs["para_bins"] is not None:
                     oa_r, ob_r, ip_r, min_pp = bs["para_meta"]
-                    w_r = (mult[oa_r] * mult[ob_r]).astype(np.float64)
+                    w_r = _group_weights(mult, oa_r, ob_r, distinct=distinct_groups)
                     wr_pos = float(w_r[ip_r].sum())
                     wr_neg = float(w_r.sum()) - wr_pos
                     if wr_pos >= min_pp and wr_neg >= MIN_NEG:
                         b_para_pos = wr_pos
-                        b_para = _eval_weighted_matched_bins(bs["para_bins"], mult)
+                        b_para = _eval_weighted_matched_bins(bs["para_bins"], mult, distinct_groups)
 
                 sp_rows.setdefault(bs["species"], []).append({
                     "source": bs["source"],
@@ -1028,7 +1073,7 @@ def evaluate_df(
             # Axis 3: Weighted context switching
             b_src_auc: list[tuple[float, float]] = []
             for oa_c, ob_c, auc_c, bw_c in boot_ctx_auc_pairs.values():
-                wc = (mult[oa_c] * mult[ob_c]).astype(np.float64)
+                wc = _group_weights(mult, oa_c, ob_c, distinct=distinct_groups)
                 wcs = float(wc.sum())
                 if wcs > 0.0:
                     we = wc * bw_c
@@ -1037,7 +1082,7 @@ def evaluate_df(
                         b_src_auc.append((float(np.dot(we, auc_c) / wes), float(np.log2(1.0 + wcs))))
             b_src_rho: list[tuple[float, float]] = []
             for oa_c, ob_c, rho_c, bw_c in boot_ctx_rho_pairs.values():
-                wc = (mult[oa_c] * mult[ob_c]).astype(np.float64)
+                wc = _group_weights(mult, oa_c, ob_c, distinct=distinct_groups)
                 wcs = float(wc.sum())
                 if wcs > 0.0:
                     we = wc * bw_c
@@ -1055,7 +1100,7 @@ def evaluate_df(
                 if all(np.isfinite(v) for v in sp_aucs):
                     boot_aurocs.append(float(np.mean(sp_aucs)))
 
-                def _b_hl(key: str, pkey: str) -> float:
+                def _b_hl(key: str, pkey: str, sp_rows=sp_rows) -> float:
                     vals = [
                         _aggregate_by_study(sp_rows[sp], key, pos_key=pkey)
                         for sp in present_hl
@@ -1063,18 +1108,14 @@ def evaluate_df(
                     vals = [v for v in vals if np.isfinite(v)]
                     return float(np.mean(vals)) if vals else float("nan")
 
-                b_axes = [
-                    v
-                    for v in (
-                        _b_hl("pathway", "path_pos"),
-                        _b_hl("polarity", "pol_pos"),
-                        b_ctx,
-                        _b_hl("paralog", "para_pos"),
-                    )
-                    if np.isfinite(v)
-                ]
+                values = (_b_hl("pathway", "path_pos"), _b_hl("polarity", "pol_pos"),
+                          b_ctx, _b_hl("paralog", "para_pos"))
+                for axis, value in zip(AXES, values):
+                    axis_draws[axis][draw] = value
+                b_axes = [v for v in values if np.isfinite(v)]
                 if b_axes:
-                    boot_sl_scores.append(float(np.mean(b_axes)))
+                    paired_sl_scores[draw] = float(np.mean(b_axes))
+                    boot_sl_scores.append(paired_sl_scores[draw])
 
         if boot_aurocs:
             lo, hi = np.quantile(boot_aurocs, [0.025, 0.975])
@@ -1082,19 +1123,101 @@ def evaluate_df(
         if boot_sl_scores:
             lo, hi = np.quantile(boot_sl_scores, [0.025, 0.975])
             out["headline"]["sl_score_ci95"] = [float(lo), float(hi)]
+        for axis, draws in axis_draws.items():
+            finite = draws[np.isfinite(draws)]
+            if finite.size:
+                out["headline"][f"{axis}_ci95"] = np.quantile(finite, [0.025, 0.975]).tolist()
+        out["bootstrap_weighting"] = "distinct_orthogroups" if distinct_groups else "endpoints"
+        out["bootstrap_axis_counts"] = {k: int(np.isfinite(v).sum()) for k, v in axis_draws.items()}
+        if return_bootstrap:
+            out["bootstrap_axes"] = {k: v.tolist() for k, v in axis_draws.items()}
+            out["bootstrap_sl_scores"] = paired_sl_scores.tolist()
 
     return out
 
 
 def evaluate(
     preds: pl.DataFrame | np.ndarray,
-    split: str = "test",
+    split: str = "val",
     boot: int = 0,
     seed: int = 0,
 ) -> dict[str, Any]:
     """Evaluate predictions on a named benchmark split."""
     df = load_split(split)
     return evaluate_df(df, preds, split_name=split, boot=boot, seed=seed)
+
+
+def compare(
+    candidate: list[pl.DataFrame], reference: list[pl.DataFrame], *,
+    split: str = "val", boot: int = 1000, seed: int = 0, distinct_groups: bool = False,
+) -> dict[str, Any]:
+    """Compare fixed predictions using paired orthogroup draws, preserving missing axes and folds."""
+    from sl.ancestry import (
+        LOAO_ANCESTRIES,
+        aggregate_loao_bootstrap,
+        combine_loao_folds,
+        evaluate_loao_fold,
+    )
+
+    if boot < 1:
+        raise ValueError("Paired inference needs at least one bootstrap draw")
+    options = {"boot": boot, "seed": seed, "return_bootstrap": True, "distinct_groups": distinct_groups}
+    if split in (RESULT_SPLITS["val"]["loao"], RESULT_SPLITS["test"]["loao"]):
+        if len(candidate) != len(reference) or len(candidate) != len(LOAO_ANCESTRIES):
+            raise ValueError("LOAO requires predictions for AFR, EAS and EUR, in that order, for both models")
+        suffix = "target_val" if split == RESULT_SPLITS["val"]["loao"] else "test"
+        folds = {a: f"loao_{a.lower()}_{suffix}" for a in LOAO_ANCESTRIES}
+        # Orthogroups shared between ancestries must keep the same draw multiplicity.
+        groups = np.unique(np.concatenate([load_split(name).select("og_a", "og_b").to_numpy().ravel()
+                                           for name in folds.values()]))
+
+        def score(predictions):
+            parts = {a: evaluate_loao_fold(p, name, bootstrap_groups=groups, **options)
+                     for (a, name), p in zip(folds.items(), predictions, strict=True)}
+            result = combine_loao_folds(parts)
+            aggregate_loao_bootstrap(result, parts.values(), return_bootstrap=True)
+            return result, parts
+
+    else:
+        if len(candidate) != 1 or len(reference) != 1:
+            raise ValueError("Provide one prediction file per model")
+        df = load_split(split)
+
+        def score(predictions):
+            result = evaluate_df(df, predictions[0], split_name=split, **options)
+            return result, {split: result}
+
+    left, parts = score(candidate)
+    right, controls = score(reference)
+    # A finite macro score can hide the loss of an entire ancestry or axis.
+    complete = np.ones(boot, dtype=bool)
+    support = {}
+    for key, part in parts.items():
+        support[key] = {}
+        active = active_axes(part["headline"])
+        if active != active_axes(controls[key]["headline"]):
+            raise ValueError(f"Model scores have different axis support in {key}")
+        for axis in active:
+            finite = np.isfinite(part["bootstrap_axes"][axis]) & np.isfinite(controls[key]["bootstrap_axes"][axis])
+            complete &= finite
+            support[key][axis] = int(finite.sum())
+
+    def interval(values):
+        valid = values[np.isfinite(values)]
+        return {"draws": len(valid), "ci95": np.quantile(valid, [.025, .975]).tolist() if len(valid) else None}
+
+    metrics = {}
+    for key in ("sl_score", *AXES):
+        a, b = left["headline"][key], right["headline"][key]
+        if key == "sl_score":
+            delta = np.subtract(left["bootstrap_sl_scores"], right["bootstrap_sl_scores"])
+        else:
+            delta = np.subtract(left["bootstrap_axes"][key], right["bootstrap_axes"][key])
+        metrics[key] = {"candidate": a, "reference": b, "difference": a - b, **interval(delta)}
+        if key == "sl_score":
+            metrics[key]["complete_support"] = interval(delta[complete])
+    return {"split": split, "bootstrap_replicates": boot, "seed": seed, "axis_draws": support,
+            "weighting": "distinct_orthogroups" if distinct_groups else "endpoints", "metrics": metrics}
 
 
 def sanitize_json(obj: Any) -> Any:
@@ -1119,6 +1242,12 @@ def _sort_key_score(v: Any) -> float:
     return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else -1.0
 
 
+def _results_dir(split: str) -> Path:
+    if split not in RESULT_SPLITS:
+        raise ValueError(f"Unknown leaderboard split {split!r}")
+    return RESULTS_DIR / "val" if split == "val" else RESULTS_DIR
+
+
 def save_result(
     name: str,
     metrics: dict[str, Any],
@@ -1130,8 +1259,20 @@ def save_result(
     track: str = "main",
     uses_text_fm: bool = False,
 ) -> Path:
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    if not name or Path(name).name != name:
+        raise ValueError("Result name must be a single filename component")
+    split = next((s for s, tracks in RESULT_SPLITS.items()
+                  if track in tracks and tracks[track] == metrics.get("split")), None)
+    if split is None:
+        raise ValueError(f"Invalid result split {metrics.get('split')!r} for track {track!r}")
+    directory = _results_dir(split)
+    directory.mkdir(parents=True, exist_ok=True)
+    if track in ("human", "main"):
+        other = "main" if track == "human" else "human"
+        if (directory / f"{name}_{other}.json").exists():
+            raise ValueError(f"{name} already has a human leaderboard entry via {other}")
     payload = {
+        **metrics,
         "name": name,
         "track": track,
         "uses_text_fm": bool(uses_text_fm),
@@ -1139,19 +1280,18 @@ def save_result(
         "year": year,
         "paper": paper,
         "notes": notes,
-        **metrics,
     }
-    path = RESULTS_DIR / f"{name}_{track}.json"
+    path = directory / f"{name}_{track}.json"
     path.write_text(json.dumps(sanitize_json(payload), indent=2, allow_nan=False))
     return path
 
 
-def load_results(track: str | None = None) -> list[dict[str, Any]]:
-    if not RESULTS_DIR.exists():
-        return []
+def load_results(track: str | None = None, *, split: str = "test") -> list[dict[str, Any]]:
     out = []
-    for p in sorted(RESULTS_DIR.glob("*.json")):
+    for p in sorted(_results_dir(split).glob("*.json")):
         d = json.loads(p.read_text())
+        if d.get("track") not in RESULT_SPLITS[split] or d.get("split") != RESULT_SPLITS[split][d["track"]]:
+            raise ValueError(f"Incorrect track or split in {p}")
         if track is None or d.get("track") == track:
             out.append(d)
     out.sort(key=lambda d: _sort_key_score(d.get("headline", {}).get("sl_score")), reverse=True)
@@ -1174,64 +1314,44 @@ def _fmt_num(v: Any, fmt: str = ".3f") -> str:
         return "n/a"
 
 
-def format_leaderboard(track: str = "main") -> str:
+def leaderboard_rows(track: str, *, split: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Pair each saved entry with the metrics that determine its rank on this track."""
     if track == "human":
-        rows = [r for r in load_results("main") if "human" in r.get("species", {})]
-        rows.sort(key=lambda d: _sort_key_score(d["species"]["human"].get("sl_score")), reverse=True)
-        if not rows:
-            return "No human results recorded yet."
-        header = (
-            "| # | Model | Family | Year | SL-Score | Pathway | Polarity | Context | Paralog | Axes | TextFM | Raw AUROC | Lift@1% |\n"
-            "|---|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|"
-        )
-        lines = [header]
-        for i, r in enumerate(rows, 1):
-            h = r["species"]["human"]
-            lines.append(
-                f"| {i} | `{r['name']}` | {r.get('family', '')} | {r.get('year', '')} "
-                f"| **{_fmt_num(h['sl_score'])}** | {_fmt_num(h['pathway'])} | {_fmt_num(h['polarity'])} "
-                f"| {_fmt_num(h['context'])} | {_fmt_num(h['paralog'])} "
-                f"| {_fmt_axes(h)} | {_fmt_textfm(r)} "
-                f"| {_fmt_num(h['auroc'])} | {_fmt_num(h['lift_1pct'], '.2f')}x |"
-            )
-        return "\n".join(lines)
+        rows = [(r, r["species"]["human"]) for r in load_results(split=split)
+                if r["track"] in ("main", "human") and "human" in r.get("species", {})]
+        rows.sort(key=lambda item: _sort_key_score(item[1].get("sl_score")), reverse=True)
+        return rows
+    return [(r, r["headline"]) for r in load_results(track, split=split)]
 
-    rows = load_results(track)
+
+def format_leaderboard(track: str = "main", *, split: str = "test") -> str:
+    rows = leaderboard_rows(track, split=split)
     if not rows:
         return f"No results recorded yet for track `{track}`."
 
-    if track == "loao":
-        header = (
-            "| # | Model | Family | Year | LOAO SL-Score | Pathway | Polarity | Paralog | Axes | TextFM | Raw AUROC | AFR / EAS / EUR |\n"
-            "|---|---|---|---|---:|---:|---:|---:|---|---|---:|---|"
-        )
-        lines = [header]
-        for i, r in enumerate(rows, 1):
-            hl = r["headline"]
-            anc = r.get("ancestries", {})
-            af = _fmt_num(anc.get("AFR", {}).get("sl_score"))
-            ea = _fmt_num(anc.get("EAS", {}).get("sl_score"))
-            eu = _fmt_num(anc.get("EUR", {}).get("sl_score"))
-            lines.append(
-                f"| {i} | `{r['name']}` | {r.get('family', '')} | {r.get('year', '')} "
-                f"| **{_fmt_num(hl['sl_score'])}** | {_fmt_num(hl.get('pathway'))} | {_fmt_num(hl.get('polarity'))} "
-                f"| {_fmt_num(hl.get('paralog'))} | {_fmt_axes(hl)} | {_fmt_textfm(r)} "
-                f"| {_fmt_num(hl.get('auroc'))} | {af} / {ea} / {eu} |"
-            )
-        return "\n".join(lines)
-
+    loao = track == "loao"
+    title = "LOAO SL-Score" if loao else "SL-Score"
+    axes = "Axes by fold" if loao else "Axes"
+    detail = "AFR / EAS / EUR" if loao else "Lift@1%"
     header = (
-        "| # | Model | Family | Year | SL-Score | Pathway | Polarity | Context | Paralog | Axes | TextFM | Raw AUROC | Lift@1% |\n"
+        f"| # | Model | Family | Year | {title} | Pathway | Polarity | Context | Paralog | {axes} | TextFM | Raw AUROC | {detail} |\n"
         "|---|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|"
     )
     lines = [header]
-    for i, r in enumerate(rows, 1):
-        hl = r["headline"]
+    for i, (r, hl) in enumerate(rows, 1):
+        if loao:
+            from sl.ancestry import LOAO_ANCESTRIES
+
+            folds = [r["ancestries"][a] for a in LOAO_ANCESTRIES]
+            support = " · ".join(_fmt_axes(fold) for fold in folds)
+            values = " / ".join(_fmt_num(fold["sl_score"]) for fold in folds)
+        else:
+            support = _fmt_axes(hl)
+            values = _fmt_num(hl.get("lift_1pct"), ".2f") + "x"
         lines.append(
             f"| {i} | `{r['name']}` | {r.get('family', '')} | {r.get('year', '')} "
             f"| **{_fmt_num(hl['sl_score'])}** | {_fmt_num(hl.get('pathway'))} | {_fmt_num(hl.get('polarity'))} "
             f"| {_fmt_num(hl.get('context'))} | {_fmt_num(hl.get('paralog'))} "
-            f"| {_fmt_axes(hl)} | {_fmt_textfm(r)} "
-            f"| {_fmt_num(hl.get('auroc'))} | {_fmt_num(hl.get('lift_1pct'), '.2f')}x |"
+            f"| {support} | {_fmt_textfm(r)} | {_fmt_num(hl.get('auroc'))} | {values} |"
         )
     return "\n".join(lines)

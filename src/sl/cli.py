@@ -11,9 +11,25 @@ import numpy as np
 import polars as pl
 
 from sl.ancestry import build_loao_splits
-from sl.data import DATA_DIR, SLB_DIR, SLB_VERSION, build_benchmark, load_families, load_split
+from sl.data import (
+    DATA_DIR,
+    SLB_DIR,
+    SLB_VERSION,
+    build_benchmark,
+    load_families,
+    load_split,
+)
 from sl.env import ActiveDiscoveryEnv, LatentEpistasisEnv
-from sl.eval import _fmt_num, evaluate, format_leaderboard, load_results, sanitize_json, save_result
+from sl.eval import (
+    RESULT_SPLITS,
+    _fmt_num,
+    compare,
+    evaluate,
+    format_leaderboard,
+    leaderboard_rows,
+    sanitize_json,
+    save_result,
+)
 
 GIANT_ORTHOGROUP_GENES = 150
 
@@ -61,12 +77,12 @@ def _audit() -> None:
 
     print("\n== Active axes per track (saved results; n/a = file saved before v1.1) ==")
     for trk in ("main", "human", "xspecies", "xmech", "xkingdom", "loao"):
-        rows = load_results(trk)
+        rows = leaderboard_rows(trk, split="test")
         if not rows:
             continue
         counts: dict[str, int] = {}
-        for r in rows:
-            key = (r.get("headline") or {}).get("n_active_axes") or "n/a"
+        for _, metrics in rows:
+            key = metrics.get("n_active_axes") or "n/a"
             counts[key] = counts.get(key, 0) + 1
         detail = ", ".join(f"{k} x{v}" for k, v in sorted(counts.items()))
         print(f"{trk:9s} {len(rows):3d} models | {detail}")
@@ -144,19 +160,25 @@ def main() -> None:
 
     pe = sub.add_parser("eval", help="Evaluate a predictions parquet")
     pe.add_argument("preds", help="Parquet with columns row_id, pred (higher = more lethal)")
-    pe.add_argument(
-        "--split",
-        default="test",
-        choices=["val", "test", "xspecies_test", "xmech_test", "xkingdom_test"],
-    )
-    pe.add_argument("--name", default=None, help="If set, save result to results/<name>_<track>.json")
+    tracks = {s: t for per_split in RESULT_SPLITS.values() for t, s in per_split.items() if t != "loao"}
+    pe.add_argument("--split", default="val", choices=tracks)
+    pe.add_argument("--name", help="Save a named result in results/val/ for validation or results/ for test")
     pe.add_argument("--family", default="literature")
     pe.add_argument("--year", default="")
     pe.add_argument("--paper", default="")
     pe.add_argument("--notes", default="")
     pe.add_argument("--boot", type=int, default=0)
 
+    pc = sub.add_parser("compare", help="Paired differences for two fixed prediction sets")
+    pc.add_argument("--candidate", required=True, nargs="+", help="Candidate Parquet, or AFR EAS EUR for LOAO")
+    pc.add_argument("--reference", required=True, nargs="+", help="Reference Parquet, or AFR EAS EUR for LOAO")
+    pc.add_argument("--split", default="val", choices=[s for group in RESULT_SPLITS.values() for s in group.values()])
+    pc.add_argument("--boot", type=int, default=1000)
+    pc.add_argument("--distinct-groups", action="store_true",
+                    help="Sensitivity analysis counting each orthogroup once per pair or swap")
+
     plb = sub.add_parser("leaderboard", help="Print Markdown leaderboard")
+    plb.add_argument("--split", default="test", choices=RESULT_SPLITS)
     plb.add_argument(
         "--track",
         default="main",
@@ -204,12 +226,6 @@ def main() -> None:
                 f"Paralog={_fmt_num(d['paralog'], '.4f')}  (studies={d['n_studies']}, pos={d['pos']:,d})"
             )
         if args.name:
-            track_map = {
-                "xspecies_test": "xspecies",
-                "xmech_test": "xmech",
-                "xkingdom_test": "xkingdom",
-            }
-            track = track_map.get(args.split, "main")
             out = save_result(
                 args.name,
                 res,
@@ -217,11 +233,15 @@ def main() -> None:
                 year=args.year,
                 paper=args.paper,
                 notes=args.notes,
-                track=track,
+                track=tracks[args.split],
             )
             print(f"Saved -> {out}")
+    elif args.cmd == "compare":
+        result = compare([pl.read_parquet(f) for f in args.candidate], [pl.read_parquet(f) for f in args.reference],
+                         split=args.split, boot=args.boot, distinct_groups=args.distinct_groups)
+        print(json.dumps(sanitize_json(result), indent=2, allow_nan=False))
     elif args.cmd == "leaderboard":
-        print(format_leaderboard(args.track))
+        print(format_leaderboard(args.track, split=args.split))
     elif args.cmd == "audit":
         _audit()
     elif args.cmd == "env-check":
@@ -244,7 +264,7 @@ def main() -> None:
         obs = aenv.reset()
         tot_r = 0.0
         for j in range(10):
-            obs, r, done, ainfo = aenv.step(("assay", j))
+            obs, r, _, ainfo = aenv.step(("assay", j))
             tot_r += r
         print(f"ActiveDiscoveryEnv: query={obs['query_gene']} | 10-step random reward={tot_r:.2f} | {ainfo}")
 

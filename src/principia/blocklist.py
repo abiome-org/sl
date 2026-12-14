@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from pathlib import Path
 
@@ -38,7 +39,7 @@ def _assert_parts(value: str) -> None:
         for part in parts
     ) or any(
         (a, b) in {("release", "perturbation"), ("principia_corpus", "meta.json"), ("data", "screens")}
-        for a, b in zip(parts, parts[1:])
+        for a, b in itertools.pairwise(parts)
     ):
         raise ValueError(f"Forbidden Principia v2 source: {value}")
 

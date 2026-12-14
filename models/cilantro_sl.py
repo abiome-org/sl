@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """CILANTRO-SL (Hua, Haber & Sun, bioRxiv Feb 2026) — Graph-Free Two-Stage Viability-Aware SL Predictor.
 
 Faithful to CILANTRO-SL (bioRxiv Feb 2026, human-only, strictly zero biological graphs):
@@ -12,14 +11,14 @@ Faithful to CILANTRO-SL (bioRxiv Feb 2026, human-only, strictly zero biological 
     Replogle perturbation response magnitudes before seeing any pair labels.
   - Stage 2 (Pairwise SL + Signed Epistasis + Mondrian Split-Conformal Calibration): Fine-tunes
     a strictly symmetric residual MLP + low-rank bilinear pair head with BCE + signed `-epistasis`
-    Huber loss, then applies rank-preserving split-conformal calibration on validation negatives.
+    Huber loss. Final scoring calibrates each seed on validation negatives before averaging.
 """
 
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("OMP_NUM_THREADS", "8")
@@ -34,12 +33,16 @@ if str(ROOT / "models") not in sys.path:
 
 import numpy as np
 import polars as pl
-from sklearn.decomposition import TruncatedSVD
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from _common import (
+    CalibratedPrediction,
+    run_standard_tracks,
+    sample_signed_training_pairs,
+)
+from sklearn.decomposition import TruncatedSVD
+from torch import nn
 
-from _common import run_standard_tracks, sample_signed_training_pairs
 from sl.features import (
     HumanCellContext,
     load_gene_embeddings,
@@ -287,7 +290,7 @@ def _fit_predict_cilantro(
     universal_only: bool,
     seed: int,
     track_name: str,
-) -> np.ndarray:
+) -> np.ndarray | CalibratedPrediction:
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
 
@@ -393,17 +396,17 @@ def _fit_predict_cilantro(
         return out_p
 
     raw_te = _predict_raw(te_df)
-    # Mondrian split-conformal calibration on human val negatives (rank-preserving smooth conformal confidence)
-    if va_df.height >= 50:
-        raw_va = _predict_raw(va_df)
-        y_va = va_df["label"].to_numpy()
-        cal_neg = np.sort(raw_va[y_va == 0])
-        if len(cal_neg) >= 20:
-            n_ge = len(cal_neg) - np.searchsorted(cal_neg, raw_te, side="left")
-            p_conf = (1.0 + n_ge) / (len(cal_neg) + 1.0)
-            # Blend conformal confidence 1 - p_conf with sigmoid(raw_te) to break tail ties monotonically
-            return (1.0 - p_conf) + 1e-3 * (1.0 / (1.0 + np.exp(-np.clip(raw_te, -20.0, 20.0))))
-    return raw_te
+    if va_df.height < 50:
+        return raw_te
+    negatives = va_df["label"].to_numpy() == 0
+    if negatives.sum() < 20:
+        return raw_te
+    # Calibration is nonlinear. The raw ensemble can rank pairs differently.
+    cal_neg = np.sort(_predict_raw(va_df)[negatives])
+    n_ge = len(cal_neg) - np.searchsorted(cal_neg, raw_te, side="left")
+    p_conf = (1.0 + n_ge) / (len(cal_neg) + 1.0)
+    scores = (1.0 - p_conf) + 1e-3 * (1.0 / (1.0 + np.exp(-np.clip(raw_te, -20.0, 20.0))))
+    return CalibratedPrediction(scores, raw_te, va_df["row_id"].to_numpy()[negatives])
 
 
 def main() -> None:
@@ -413,7 +416,7 @@ def main() -> None:
         family="Graph-Free Perturbation + Conformal",
         year="2026",
         paper="Hua, Haber & Sun, CILANTRO-SL (bioRxiv Feb 2026)",
-        notes="Strictly graph-free two-stage CILANTRO-SL: Stage-1 viability-aware single-gene KO pretraining on train DepMap+Replogle+Geneformer v2 -> Stage-2 symmetric pair + cell-line RNA-seq classifier with signed epistasis and Mondrian split-conformal calibration.",
+        notes="Graph-free viability pretraining and symmetric context-dependent pair prediction. Validation uses raw scores. Test uses calibration on validation negatives.",
         fit_predict_fn=lambda tr, va, te, u, s, t: _fit_predict_cilantro(store, tr, va, te, u, s, t),
         human_only=True,
     )

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """MuSL (2025): Tri-Branch 2D-CNN + Tabular Bio/Omics MLP + ESM-2 Inductive GNN.
 
 Faithful to MuSL (2025):
@@ -16,8 +15,8 @@ from __future__ import annotations
 
 import math
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("OMP_NUM_THREADS", "8")
@@ -33,12 +32,12 @@ if str(ROOT / "models") not in sys.path:
 import numpy as np
 import polars as pl
 import scipy.sparse as sp_mat
-from sklearn.decomposition import TruncatedSVD
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-
 from _common import run_standard_tracks, sample_signed_training_pairs
+from sklearn.decomposition import TruncatedSVD
+from torch import nn
+
 from sl.data import ALL_SPECIES
 from sl.features import (
     HumanCellContext,
@@ -346,7 +345,7 @@ def _extract_musl(
         gi = np.asarray(go_csr[ia_v].multiply(go_csr[ib_v]).sum(axis=1)).ravel().astype(np.float32)
         go_jac = gi / np.maximum(go_cnt[ia_v] + go_cnt[ib_v] - gi, 1.0)
         go_ovl = gi / np.maximum(np.minimum(go_cnt[ia_v], go_cnt[ib_v]), 1.0)
-        cx_csr, cx_cnt = sd["cx_csr"]
+        cx_csr, _cx_cnt = sd["cx_csr"]
         ci = np.asarray(cx_csr[ia_v].multiply(cx_csr[ib_v]).sum(axis=1)).ravel().astype(np.float32)
         sh_cx = (ci > 0).astype(np.float32)
         ppi1 = np.array([sd["ppi"].get((ga[i], gb[i]) if ga[i] < gb[i] else (gb[i], ga[i]), 0.0) for i in vi], dtype=np.float32)

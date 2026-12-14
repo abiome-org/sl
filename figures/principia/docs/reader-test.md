@@ -1,5 +1,7 @@
 # Cold Reader Test (Step 10, `review=own`)
 
+> This document describes the archived particle-based schematic. For the current model, see [Principia architecture](facts.md).
+
 ## Cold Read of Thumbnail (`principia-thumb.png`, 360 px) & Full Print Render (`principia.png`)
 
 **Main claim read from the figure alone (before consulting `docs/brief.md`):**

@@ -1,12 +1,12 @@
-"""Full-data sidecar: every remaining leak-free pure-biology source for Principia v2.
+"""Full-data sidecar for the additional biological sources used by Principia v2.
 
 The full sidecar is a superset of the physical-interactome sidecar. Beside its modalities
 and split-0 binding edges it adds annotation, expression, phylogenetic, and population
 gene features; Hours, double-perturbation, viability, and monotherapy cohorts; tumor and
 population co-inactivation cohorts; paralog, genomic-context, and conserved-adjacency
 relations; curated mutant phenotypes; and a Dollo-loss clade set in ``evo/``. Every
-supervised target, edge endpoint, and fitted transform uses frozen SLB split 0 and legacy
-effective split 0 genes only, and every source file is allowlisted and hashed.
+supervised target, edge endpoint, and locally fitted transform uses frozen SLB split 0 and
+legacy effective split 0 genes. Frozen upstream graph embeddings can use the full graph.
 """
 
 from __future__ import annotations
@@ -23,12 +23,28 @@ from scipy import sparse
 
 from .blocklist import assert_path_allowed
 from .corpus import (
-    _DATA, _FORMAT, _PHYS_FILES, _SIDECAR_EVO_CLADES, _SOURCES, DATA_V2_DIR, PureBioStore, _arrays, _Builder,
-    _cell_key, _expr_block, _localization_block, _numeric_block, _phys_parts, _save, _select_readouts,
+    _CORPUS_ROOT,
+    _DATA,
+    _FIT_POLICY,
+    _FORMAT,
+    _PHYS_FILES,
+    _SIDECAR_EVO_CLADES,
+    _SOURCES,
+    DATA_V2_DIR,
+    PureBioStore,
+    _arrays,
+    _Builder,
+    _cell_key,
+    _expr_block,
+    _localization_block,
+    _numeric_block,
+    _phys_parts,
+    _save,
+    _select_readouts,
     _write_json,
 )
 
-FULL_SIDECAR_DIR = Path(__file__).resolve().parents[2] / "data" / "principia_v2_full_sidecar"
+FULL_SIDECAR_DIR = _CORPUS_ROOT / "full"
 
 # Raw expression atlases beyond the phys sidecar's 14; the *_svd tables are upstream
 # all-gene fits of these same atlases and stay unread. dmel_fca_full is the cell-type
@@ -289,7 +305,7 @@ def _term_block(builder: _FullBuilder, name: str, t: pl.DataFrame) -> None:
         proj = np.asarray(mat @ vec, dtype=np.float32)
         proj /= np.linalg.norm(proj, axis=1, keepdims=True).clip(1e-6)
         builder.modality(name, "annotation", uniq, proj)
-    builder.meta["modalities"][name]["terms"] = int(len(terms))
+    builder.meta["modalities"][name]["terms"] = len(terms)
 
 
 def _features(builder: _FullBuilder) -> None:
@@ -424,7 +440,7 @@ def _viab_entry(builder: _FullBuilder, name: str, arrays: dict, *, layout: str, 
     extra = {"mode": np.asarray(mode, dtype=np.int64)} if mode >= 0 else {}
     _save(builder.out / f"viab_{name}.pt", **arrays, **extra)
     return {"cohort_id": builder.new_cohort(name), "rows": int(arrays["values"].shape[0]),
-            "genes": int(len(np.unique(genes))), "measurements": int(valid.sum()), "layout": layout,
+            "genes": len(np.unique(genes)), "measurements": int(valid.sum()), "layout": layout,
             "transform": transform, **({"mode": mode} if mode >= 0 else {})}
 
 
@@ -552,7 +568,7 @@ def _viability(builder: _FullBuilder) -> dict:
                             "cells": np.asarray([builder.cell(c) for c in cells], dtype=np.int32)},
             layout="matrix", genes=target, transform={"sign": 1.0, "center": neutral, "scale": None},
             mode=_DRUG_MODE)
-        meta[name].update(drugs=int(len(drugs)), cells=int(len(cells)), value=column)
+        meta[name].update(drugs=len(drugs), cells=len(cells), value=column)
     return meta
 
 
@@ -590,7 +606,7 @@ def _phenotypes(builder: _FullBuilder) -> dict:
         label[i, sorted(labels[gid])] = 1
     builder.check_targets("phenotypes", genes)
     _save(builder.out / "pheno.pt", genes=genes, label=label, term_species=np.asarray(term_species, dtype=np.int8))
-    return {"terms": vocab, "genes": int(len(genes)), "positives": int(label.sum()), "sources": sources}
+    return {"terms": vocab, "genes": len(genes), "positives": int(label.sum()), "sources": sources}
 
 
 def _trans(builder: _FullBuilder) -> dict:
@@ -623,7 +639,7 @@ def _trans(builder: _FullBuilder) -> dict:
               inact=(m[:, sel].T.toarray() > 0).astype(np.uint8), group=group.astype(np.int16))
         meta[name] = {"cohort_id": builder.new_cohort(f"trans_{name}"), "species": species, "matrix": matrix,
                       "shape": [int(units.height), int(sel.sum())], "strata": list(strata),
-                      "stratum_levels": int(len(levels)), "events": int((m[:, sel] > 0).sum())}
+                      "stratum_levels": len(levels), "events": int((m[:, sel] > 0).sum())}
     return meta
 
 
@@ -686,8 +702,8 @@ def build_full_sidecar(out_dir: Path = FULL_SIDECAR_DIR, data_dir: Path = DATA_V
 
     builder.audit.update({
         "source_sha256": dict(sorted(builder.hashes.items())),
-        "supervision_policy": "frozen SLB split == 0 and legacy effective split == 0",
-        "fit_policy": "frozen SLB split == 0 and legacy effective split == 0",
+        "supervision_policy": _FIT_POLICY,
+        "fit_policy": _FIT_POLICY,
         "held_out_supervision_gene_ids": 0,
         "read_slb_pair_files_at_build": False,
     })
@@ -695,10 +711,10 @@ def build_full_sidecar(out_dir: Path = FULL_SIDECAR_DIR, data_dir: Path = DATA_V
     _write_json(out / "manifest.json", {
         "format": _FORMAT, "kind": "full", "base_manifest_sha256": manifest_digest(base.manifest),
         "modalities": builder.meta["modalities"], "scaling": builder.audit["scaling"],
-        "relations": list(RELATIONS), "ppi": {"edges": int(len(a)), "by_relation": by_relation},
+        "relations": list(RELATIONS), "ppi": {"edges": len(a), "by_relation": by_relation},
         "cohorts": {k: v for k, v in builder.cohorts.items() if k not in builder.base_cohorts},
         "hours": hours, "viability": viability, "phenotypes": phenotypes, "trans": trans,
         "skipped": builder.skipped, "evo_sidecar": "evo",
-        "fit_policy": "frozen SLB split == 0 and legacy effective split == 0, same as the base store",
+        "fit_policy": _FIT_POLICY,
     })
     return out

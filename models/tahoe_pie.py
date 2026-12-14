@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tahoe-x1 3B + Arc PIE Perceiver-IO (2025-2026) on the SL benchmark.
 
 Faithful multimodal Perceiver-IO gene latent bottleneck + perturbation FM architecture:
@@ -15,8 +14,8 @@ Faithful multimodal Perceiver-IO gene latent bottleneck + perturbation FM archit
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("OMP_NUM_THREADS", "8")
@@ -32,12 +31,12 @@ if str(ROOT / "models") not in sys.path:
 import numpy as np
 import polars as pl
 import scipy.sparse as sp_mat
-from sklearn.decomposition import TruncatedSVD
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-
 from _common import run_standard_tracks, sample_signed_training_pairs
+from sklearn.decomposition import TruncatedSVD
+from torch import nn
+
 from sl.data import ALL_SPECIES
 from sl.features import (
     HumanCellContext,
@@ -116,26 +115,24 @@ class TahoePIEStore:
     def __init__(self) -> None:
         self.sp: dict[str, dict] = {}
         dm_mat_by_gene: dict[str, np.ndarray] = {}
-        try:
-            pm = load_perturb_matrices(["depmap_26q1"])
-            dm_entry = pm.get("depmap_26q1")
-            if dm_entry is not None:
-                var_g = dm_entry["var"]["gene"].to_list()
-                X = np.asarray(dm_entry["X"], dtype=np.float32)
-                M = X.T if X.shape[1] == len(var_g) else X
-                M[~np.isfinite(M)] = np.nan
-                for idx_r, g in enumerate(var_g):
-                    if g is None or g in dm_mat_by_gene:
-                        continue
-                    row = M[idx_r]
-                    if np.isfinite(row).sum() >= 10:
-                        mu = float(np.nanmean(row))
-                        rc = np.where(np.isfinite(row), row, mu) - mu
-                        nrm = float(np.linalg.norm(rc))
-                        if nrm > 1e-6:
-                            dm_mat_by_gene[g] = (rc / nrm).astype(np.float32)
-        except Exception:
-            pass
+        dm = load_perturb_matrices(["depmap_26q1"])["depmap_26q1"]
+        dm_genes = dm["var"]["gene"].to_list()
+        # The observation-by-gene matrix is memory mapped read-only.
+        profiles = np.asarray(dm["X"], dtype=np.float32).T
+        if profiles.ndim != 2 or profiles.shape[0] != len(dm_genes):
+            raise ValueError("DepMap columns must match the gene registry")
+        for gene, row in zip(dm_genes, profiles, strict=True):
+            if gene is None or gene in dm_mat_by_gene:
+                continue
+            valid = np.isfinite(row)
+            if valid.sum() < 10:
+                continue
+            centered = np.zeros_like(row)
+            values = row[valid]
+            centered[valid] = values - values.mean()
+            norm = np.linalg.norm(centered)
+            if norm > 1e-6:
+                dm_mat_by_gene[gene] = centered / norm
 
         for sp in ALL_SPECIES:
             views = ["esmc_6b", "qwen3_4b_256", "go_svd", "domain_svd", "ppi_emb", "string_emb"]
@@ -154,8 +151,8 @@ class TahoePIEStore:
             ppi_r, has_ppi = _unit_rows(_pad_or_trunc(embs.get("ppi_emb", np.zeros((n, 64), dtype=np.float32)), 64))
             str_r, has_str = _unit_rows(_pad_or_trunc(embs.get("string_emb", np.zeros((n, 64), dtype=np.float32)), 64))
 
-            if sp == "human" and dm_mat_by_gene:
-                d_dm = next(iter(dm_mat_by_gene.values())).shape[0]
+            if sp == "human":
+                d_dm = profiles.shape[1]
                 dm_raw = np.zeros((n, d_dm), dtype=np.float32)
                 has_dm = np.zeros(n, dtype=bool)
                 for i, g in enumerate(genes):
@@ -163,6 +160,8 @@ class TahoePIEStore:
                     if v is not None:
                         dm_raw[i] = v
                         has_dm[i] = True
+                if not has_dm.any():
+                    raise ValueError("No usable DepMap profiles matched human gene identifiers")
             else:
                 dm_raw = np.zeros((n, 1), dtype=np.float32)
                 has_dm = np.zeros(n, dtype=bool)

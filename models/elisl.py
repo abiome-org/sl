@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """ELISL (Tepeli, Seale & Goncalves, Bioinformatics 2024): Early-Late Integrated SL Ensemble.
 
 Faithful to the published paper's context-free + context-specific early-late forest ensemble:
@@ -20,9 +19,9 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
 import sys
 import warnings
+from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("OMP_NUM_THREADS", "8")
@@ -35,15 +34,15 @@ if str(ROOT / "src") not in sys.path:
 if str(ROOT / "models") not in sys.path:
     sys.path.insert(0, str(ROOT / "models"))
 
-from lightgbm import LGBMClassifier, LGBMRegressor
 import numpy as np
 import polars as pl
 import scipy.sparse as sp_mat
+from _common import run_standard_tracks, sample_signed_training_pairs
+from lightgbm import LGBMClassifier, LGBMRegressor
 from scipy.special import logit as sp_logit
 from sklearn.decomposition import TruncatedSVD
 from sklearn.linear_model import LogisticRegression, Ridge
 
-from _common import run_standard_tracks, sample_signed_training_pairs
 from sl.data import ALL_SPECIES, DATA_DIR
 from sl.features import (
     HumanCellContext,
@@ -158,8 +157,8 @@ class ELISLStore:
             str_e = load_pair_edges(sp, "string")
             para = load_pair_edges(sp, "paralog")
             dia = load_pair_edges(sp, "diamond")
-            adj_ppi, u_ppi, deg_ppi = _build_adj(genes, ppi)
-            adj_str, u_str, deg_str = _build_adj(genes, str_e)
+            _adj_ppi, u_ppi, deg_ppi = _build_adj(genes, ppi)
+            _adj_str, u_str, deg_str = _build_adj(genes, str_e)
             w_go, rs_go = _build_set_ic(genes, load_gene_sets(sp, "go_prop"))
             w_cpx, rs_cpx = _build_set_ic(genes, load_gene_sets(sp, "complexes"))
             w_rea, rs_rea = _build_set_ic(genes, load_gene_sets(sp, "reactome"))
@@ -364,8 +363,8 @@ def _fit_and_predict_elisl(
     te_cls = np.zeros((len(te_df), len(exp_names)), dtype=np.float64)
     te_reg = np.zeros((len(te_df), len(exp_names)), dtype=np.float64)
 
-    lgb_cls_kw = dict(n_estimators=260, learning_rate=0.05, num_leaves=31, colsample_bytree=0.8, subsample=0.8, subsample_freq=1, min_child_samples=40, n_jobs=8, random_state=seed, verbose=-1)
-    lgb_reg_kw = dict(n_estimators=220, learning_rate=0.05, num_leaves=31, colsample_bytree=0.8, subsample=0.8, subsample_freq=1, min_child_samples=40, objective="huber", n_jobs=8, random_state=seed, verbose=-1)
+    lgb_cls_kw = {"n_estimators": 260, "learning_rate": 0.05, "num_leaves": 31, "colsample_bytree": 0.8, "subsample": 0.8, "subsample_freq": 1, "min_child_samples": 40, "n_jobs": 8, "random_state": seed, "verbose": -1}
+    lgb_reg_kw = {"n_estimators": 220, "learning_rate": 0.05, "num_leaves": 31, "colsample_bytree": 0.8, "subsample": 0.8, "subsample_freq": 1, "min_child_samples": 40, "objective": "huber", "n_jobs": 8, "random_state": seed, "verbose": -1}
 
     for ei, ename in enumerate(exp_names):
         Xtr, Xte = experts_tr[ename], experts_te[ename]
