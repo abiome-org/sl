@@ -1,18 +1,18 @@
 {
   "split": "xkingdom_target_val",
   "headline": {
-    "sl_score": 0.6307649133182202,
-    "pathway": 0.5448631599697736,
-    "polarity": 0.7166666666666667,
+    "sl_score": 0.5746170368301737,
+    "pathway": 0.5617340736603476,
+    "polarity": 0.5875,
     "context": null,
     "paralog": null,
     "sw_auroc": null,
     "sw_rho": null,
-    "auroc": 0.5295748873873873,
-    "mf_auroc": 0.5295748873873873,
-    "auprc": 0.010460807242568962,
+    "auroc": 0.5591356981981982,
+    "mf_auroc": 0.5591356981981982,
+    "auprc": 0.011989981425279926,
     "lift_1pct": 0.0,
-    "spearman": 0.006400679034542515,
+    "spearman": -0.003086028802643312,
     "active_axes": [
       "pathway",
       "polarity"
@@ -21,18 +21,18 @@
   },
   "species": {
     "bsub": {
-      "sl_score": 0.6307649133182202,
-      "pathway": 0.5448631599697736,
-      "quad_acc": 0.5172413793103449,
-      "anchor_auroc": 0.5509400622100789,
-      "polarity": 0.7166666666666667,
+      "sl_score": 0.5746170368301737,
+      "pathway": 0.5617340736603476,
+      "quad_acc": 0.3448275862068966,
+      "anchor_auroc": 0.5697128134660203,
+      "polarity": 0.5875,
       "context": null,
       "paralog": null,
-      "auroc": 0.5295748873873873,
-      "mf_auroc": 0.5295748873873873,
-      "auprc": 0.010460807242568962,
+      "auroc": 0.5591356981981982,
+      "mf_auroc": 0.5591356981981982,
+      "auprc": 0.011989981425279926,
       "lift_1pct": 0.0,
-      "spearman": 0.006400679034542515,
+      "spearman": -0.003086028802643312,
       "n_screens": 1,
       "n_studies": 1,
       "pos": 24,
@@ -65,50 +65,40 @@
       "context": "168",
       "n": 2984,
       "pos": 24,
-      "pathway": 0.5448631599697736,
-      "quad_acc": 0.5172413793103449,
-      "anchor_auroc": 0.5509400622100789,
+      "pathway": 0.5617340736603476,
+      "quad_acc": 0.3448275862068966,
+      "anchor_auroc": 0.5697128134660203,
       "n_quads": 29,
       "n_anchors": 28,
       "path_pos": 22,
-      "polarity": 0.7166666666666667,
+      "polarity": 0.5875,
       "pol_pos": 10,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.5295748873873873,
-      "mf_auroc": 0.5295748873873873,
-      "auprc": 0.010460807242568962,
+      "auroc": 0.5591356981981982,
+      "mf_auroc": 0.5591356981981982,
+      "auprc": 0.011989981425279926,
       "lift_1pct": 0.0,
-      "spearman": 0.006400679034542515
+      "spearman": -0.003086028802643312
     }
   },
   "paralog_sensitivity": {},
   "fit": {
-    "run": 929,
     "seeds": [
       42,
       101
     ],
     "prediction_aggregation": "mean_raw_float64",
-    "calibration_rows": 0,
+    "matched_principia": false,
     "population": {
       "xkingdom": {
-        "row_pred_sha256": "849b6dac064c2ae427031dbf4a98f2c1bec3606af3116716b6d61b1169766f70",
-        "fit_rows": 2126898,
-        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "fit_rows": 2559287,
         "rows": 2994,
-        "per_seed": {
-          "encoder_params": 46986,
-          "core_params": 798,
-          "head_params": 166432,
-          "peak_vram_gb": 0
-        },
-        "ensemble": {
-          "encoder_params": 93972,
-          "core_params": 1596,
-          "head_params": 332864,
-          "peak_vram_gb": 0
-        }
+        "calibration_pool_rows": 0,
+        "calibration_rows": 0,
+        "calibration_rows_sha256": null,
+        "prediction_aggregation": "mean_raw_float64",
+        "fit_rows_sha256": "85d0d59c84beeb6d2fa12e8ca69e4ffdb9b520c8d3d8667326157273848a6551"
       }
     }
   },
@@ -117,6 +107,6 @@
   "uses_text_fm": false,
   "family": "Heterogeneous KG Reasoning",
   "year": "2023",
-  "paper": "",
-  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+  "paper": "KR4SL (Jiang et al., Bioinformatics 2023)",
+  "notes": "Inductive 5-relation KG reasoning (PPI, safe STRING, paralogy, co-complex, co-pathway) + 2-hop attentive propagations + explicit 1&2-hop meta-path reasoning with signed epistasis supervision."
 }

@@ -1,18 +1,18 @@
 {
   "split": "xkingdom_target_val",
   "headline": {
-    "sl_score": 0.4408094999507179,
-    "pathway": 0.49411899990143576,
-    "polarity": 0.3875,
+    "sl_score": 0.6110743776762931,
+    "pathway": 0.5138154220192529,
+    "polarity": 0.7083333333333334,
     "context": null,
     "paralog": null,
     "sw_auroc": null,
     "sw_rho": null,
-    "auroc": 0.500830518018018,
-    "mf_auroc": 0.500830518018018,
-    "auprc": 0.00801993661923754,
-    "lift_1pct": 0.0,
-    "spearman": 0.06730713445392651,
+    "auroc": 0.5373873873873873,
+    "mf_auroc": 0.5373873873873873,
+    "auprc": 0.01061444853374052,
+    "lift_1pct": 4.144444444444444,
+    "spearman": 0.042885655152969784,
     "active_axes": [
       "pathway",
       "polarity"
@@ -21,18 +21,18 @@
   },
   "species": {
     "bsub": {
-      "sl_score": 0.4408094999507179,
-      "pathway": 0.49411899990143576,
-      "quad_acc": 0.6896551724137931,
-      "anchor_auroc": 0.4544893625329797,
-      "polarity": 0.3875,
+      "sl_score": 0.6110743776762931,
+      "pathway": 0.5138154220192529,
+      "quad_acc": 0.5517241379310345,
+      "anchor_auroc": 0.505702247959265,
+      "polarity": 0.7083333333333334,
       "context": null,
       "paralog": null,
-      "auroc": 0.500830518018018,
-      "mf_auroc": 0.500830518018018,
-      "auprc": 0.00801993661923754,
-      "lift_1pct": 0.0,
-      "spearman": 0.06730713445392651,
+      "auroc": 0.5373873873873873,
+      "mf_auroc": 0.5373873873873873,
+      "auprc": 0.01061444853374052,
+      "lift_1pct": 4.144444444444444,
+      "spearman": 0.042885655152969784,
       "n_screens": 1,
       "n_studies": 1,
       "pos": 24,
@@ -65,52 +65,40 @@
       "context": "168",
       "n": 2984,
       "pos": 24,
-      "pathway": 0.49411899990143576,
-      "quad_acc": 0.6896551724137931,
-      "anchor_auroc": 0.4544893625329797,
+      "pathway": 0.5138154220192529,
+      "quad_acc": 0.5517241379310345,
+      "anchor_auroc": 0.505702247959265,
       "n_quads": 29,
       "n_anchors": 28,
       "path_pos": 22,
-      "polarity": 0.3875,
+      "polarity": 0.7083333333333334,
       "pol_pos": 10,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.500830518018018,
-      "mf_auroc": 0.500830518018018,
-      "auprc": 0.00801993661923754,
-      "lift_1pct": 0.0,
-      "spearman": 0.06730713445392651
+      "auroc": 0.5373873873873873,
+      "mf_auroc": 0.5373873873873873,
+      "auprc": 0.01061444853374052,
+      "lift_1pct": 4.144444444444444,
+      "spearman": 0.042885655152969784
     }
   },
   "paralog_sensitivity": {},
   "fit": {
-    "run": 1089,
     "seeds": [
       42,
       101
     ],
     "prediction_aggregation": "mean_raw_float64",
-    "calibration_rows": 0,
-    "depmap_profile_sha256": "c465125584cb3de87977095d1a042ec664ee2024b49762afe4c9f637872bc657",
-    "depmap_genes": 18428,
+    "matched_principia": false,
     "population": {
       "xkingdom": {
-        "row_pred_sha256": "b022fcb47d4650a8a4cf1496c914bfa0233782d222524fbe419acb762bb0d040",
-        "fit_rows": 2126898,
-        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "fit_rows": 2559287,
         "rows": 2994,
-        "per_seed": {
-          "encoder_params": 68096,
-          "core_params": 84066,
-          "head_params": 98212,
-          "peak_vram_gb": 0
-        },
-        "ensemble": {
-          "encoder_params": 136192,
-          "core_params": 168132,
-          "head_params": 196424,
-          "peak_vram_gb": 0
-        }
+        "calibration_pool_rows": 0,
+        "calibration_rows": 0,
+        "calibration_rows_sha256": null,
+        "prediction_aggregation": "mean_raw_float64",
+        "fit_rows_sha256": "85d0d59c84beeb6d2fa12e8ca69e4ffdb9b520c8d3d8667326157273848a6551"
       }
     }
   },
@@ -119,6 +107,6 @@
   "uses_text_fm": true,
   "family": "Perturbation FM + Perceiver-IO",
   "year": "2025-26",
-  "paper": "",
-  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+  "paper": "Tahoe-x1 3B + Arc PIE (bioRxiv 2025-2026)",
+  "notes": "Multimodal Perceiver-IO gene latent bottleneck over Tahoe-x1 3B, ESM-C 6B, Qwen3-4B, GO/Domain/PPI/STRING, DepMap co-essentiality, and cancer cell-line multi-omics FiLM with signed epistasis loss."
 }

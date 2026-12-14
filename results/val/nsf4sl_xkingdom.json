@@ -1,18 +1,18 @@
 {
   "split": "xkingdom_target_val",
   "headline": {
-    "sl_score": 0.5454302466296503,
-    "pathway": 0.48669382659263394,
-    "polarity": 0.6041666666666666,
+    "sl_score": 0.5910828788426367,
+    "pathway": 0.4863324243519401,
+    "polarity": 0.6958333333333333,
     "context": null,
     "paralog": null,
     "sw_auroc": null,
     "sw_rho": null,
-    "auroc": 0.4994087837837838,
-    "mf_auroc": 0.4994087837837838,
-    "auprc": 0.008880747701260834,
+    "auroc": 0.4972269144144144,
+    "mf_auroc": 0.4972269144144144,
+    "auprc": 0.00817526289429576,
     "lift_1pct": 0.0,
-    "spearman": 0.02327539834721778,
+    "spearman": 0.010472018835854758,
     "active_axes": [
       "pathway",
       "polarity"
@@ -21,18 +21,18 @@
   },
   "species": {
     "bsub": {
-      "sl_score": 0.5454302466296503,
-      "pathway": 0.48669382659263394,
+      "sl_score": 0.5910828788426367,
+      "pathway": 0.4863324243519401,
       "quad_acc": 0.4482758620689655,
-      "anchor_auroc": 0.46613517473477556,
-      "polarity": 0.6041666666666666,
+      "anchor_auroc": 0.504732134668858,
+      "polarity": 0.6958333333333333,
       "context": null,
       "paralog": null,
-      "auroc": 0.4994087837837838,
-      "mf_auroc": 0.4994087837837838,
-      "auprc": 0.008880747701260834,
+      "auroc": 0.4972269144144144,
+      "mf_auroc": 0.4972269144144144,
+      "auprc": 0.00817526289429576,
       "lift_1pct": 0.0,
-      "spearman": 0.02327539834721778,
+      "spearman": 0.010472018835854758,
       "n_screens": 1,
       "n_studies": 1,
       "pos": 24,
@@ -65,50 +65,40 @@
       "context": "168",
       "n": 2984,
       "pos": 24,
-      "pathway": 0.48669382659263394,
+      "pathway": 0.4863324243519401,
       "quad_acc": 0.4482758620689655,
-      "anchor_auroc": 0.46613517473477556,
+      "anchor_auroc": 0.504732134668858,
       "n_quads": 29,
       "n_anchors": 28,
       "path_pos": 22,
-      "polarity": 0.6041666666666666,
+      "polarity": 0.6958333333333333,
       "pol_pos": 10,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.4994087837837838,
-      "mf_auroc": 0.4994087837837838,
-      "auprc": 0.008880747701260834,
+      "auroc": 0.4972269144144144,
+      "mf_auroc": 0.4972269144144144,
+      "auprc": 0.00817526289429576,
       "lift_1pct": 0.0,
-      "spearman": 0.02327539834721778
+      "spearman": 0.010472018835854758
     }
   },
   "paralog_sensitivity": {},
   "fit": {
-    "run": 917,
     "seeds": [
       42,
       101
     ],
     "prediction_aggregation": "mean_raw_float64",
-    "calibration_rows": 0,
+    "matched_principia": false,
     "population": {
       "xkingdom": {
-        "row_pred_sha256": "d10c54da2e43314a3f502831dd5bdd1ebdeab72038a97be814af8dada7d8e516",
-        "fit_rows": 2126898,
-        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "fit_rows": 2559287,
         "rows": 2994,
-        "per_seed": {
-          "encoder_params": 446592,
-          "core_params": 66432,
-          "head_params": 0,
-          "peak_vram_gb": 0
-        },
-        "ensemble": {
-          "encoder_params": 893184,
-          "core_params": 132864,
-          "head_params": 0,
-          "peak_vram_gb": 0
-        }
+        "calibration_pool_rows": 0,
+        "calibration_rows": 0,
+        "calibration_rows_sha256": null,
+        "prediction_aggregation": "mean_raw_float64",
+        "fit_rows_sha256": "85d0d59c84beeb6d2fa12e8ca69e4ffdb9b520c8d3d8667326157273848a6551"
       }
     }
   },
@@ -117,6 +107,6 @@
   "uses_text_fm": true,
   "family": "Positive-Only Contrastive (BYOL)",
   "year": "2022",
-  "paper": "",
-  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+  "paper": "Wang et al., NSF4SL (Bioinformatics 2022)",
+  "notes": "Strictly positive-only BYOL contrastive learning (ZERO negative or positive-buffering pairs seen during training) with EMA target encoder, multi-view augmentation, and VICReg anti-collapse."
 }

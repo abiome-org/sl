@@ -1,18 +1,18 @@
 {
   "split": "xkingdom_target_val",
   "headline": {
-    "sl_score": 0.607438794340222,
-    "pathway": 0.5690442553471105,
-    "polarity": 0.6458333333333334,
+    "sl_score": 0.4058339082914435,
+    "pathway": 0.44500114991622036,
+    "polarity": 0.36666666666666664,
     "context": null,
     "paralog": null,
     "sw_auroc": null,
     "sw_rho": null,
-    "auroc": 0.5401886261261262,
-    "mf_auroc": 0.5401886261261262,
-    "auprc": 0.009799519174259622,
+    "auroc": 0.43938626126126124,
+    "mf_auroc": 0.43938626126126124,
+    "auprc": 0.007007728129759003,
     "lift_1pct": 0.0,
-    "spearman": -0.017391658132338016,
+    "spearman": 0.05334825111104147,
     "active_axes": [
       "pathway",
       "polarity"
@@ -21,18 +21,18 @@
   },
   "species": {
     "bsub": {
-      "sl_score": 0.607438794340222,
-      "pathway": 0.5690442553471105,
-      "quad_acc": 0.7241379310344828,
-      "anchor_auroc": 0.537830353033736,
-      "polarity": 0.6458333333333334,
+      "sl_score": 0.4058339082914435,
+      "pathway": 0.44500114991622036,
+      "quad_acc": 0.4482758620689655,
+      "anchor_auroc": 0.47672845079797743,
+      "polarity": 0.36666666666666664,
       "context": null,
       "paralog": null,
-      "auroc": 0.5401886261261262,
-      "mf_auroc": 0.5401886261261262,
-      "auprc": 0.009799519174259622,
+      "auroc": 0.43938626126126124,
+      "mf_auroc": 0.43938626126126124,
+      "auprc": 0.007007728129759003,
       "lift_1pct": 0.0,
-      "spearman": -0.017391658132338016,
+      "spearman": 0.05334825111104147,
       "n_screens": 1,
       "n_studies": 1,
       "pos": 24,
@@ -65,50 +65,40 @@
       "context": "168",
       "n": 2984,
       "pos": 24,
-      "pathway": 0.5690442553471105,
-      "quad_acc": 0.7241379310344828,
-      "anchor_auroc": 0.537830353033736,
+      "pathway": 0.44500114991622036,
+      "quad_acc": 0.4482758620689655,
+      "anchor_auroc": 0.47672845079797743,
       "n_quads": 29,
       "n_anchors": 28,
       "path_pos": 22,
-      "polarity": 0.6458333333333334,
+      "polarity": 0.36666666666666664,
       "pol_pos": 10,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.5401886261261262,
-      "mf_auroc": 0.5401886261261262,
-      "auprc": 0.009799519174259622,
+      "auroc": 0.43938626126126124,
+      "mf_auroc": 0.43938626126126124,
+      "auprc": 0.007007728129759003,
       "lift_1pct": 0.0,
-      "spearman": -0.017391658132338016
+      "spearman": 0.05334825111104147
     }
   },
   "paralog_sensitivity": {},
   "fit": {
-    "run": 950,
     "seeds": [
       42,
       101
     ],
     "prediction_aggregation": "mean_raw_float64",
-    "calibration_rows": 0,
+    "matched_principia": false,
     "population": {
       "xkingdom": {
-        "row_pred_sha256": "ccebf6407316c88047249fc6e10bb0d9e3ad1b9f1e27bb833a445b49fc103542",
-        "fit_rows": 2126898,
-        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "fit_rows": 2559287,
         "rows": 2994,
-        "per_seed": {
-          "encoder_params": 115552,
-          "core_params": 218008,
-          "head_params": 62498,
-          "peak_vram_gb": 0
-        },
-        "ensemble": {
-          "encoder_params": 231104,
-          "core_params": 436016,
-          "head_params": 124996,
-          "peak_vram_gb": 0
-        }
+        "calibration_pool_rows": 0,
+        "calibration_rows": 0,
+        "calibration_rows_sha256": null,
+        "prediction_aggregation": "mean_raw_float64",
+        "fit_rows_sha256": "85d0d59c84beeb6d2fa12e8ca69e4ffdb9b520c8d3d8667326157273848a6551"
       }
     }
   },
@@ -117,6 +107,6 @@
   "uses_text_fm": true,
   "family": "PoE-VAE + RGCN + Omics",
   "year": "2026",
-  "paper": "",
-  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+  "paper": "SynLeaF (arXiv:2603.22369, Mar 2026)",
+  "notes": "Dual-stage SynLeaF: Stage-1 Gaussian PoE-VAE with unimodal distillation + Stage-2 2-layer inductive R-GCN over PPI/STRING + cancer cell-line multi-omics (expression, CN, somatic mutations, cell state) with signed epistasis supervision."
 }

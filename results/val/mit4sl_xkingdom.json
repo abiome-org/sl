@@ -1,18 +1,18 @@
 {
   "split": "xkingdom_target_val",
   "headline": {
-    "sl_score": 0.5590426536780893,
-    "pathway": 0.5055853073561783,
-    "polarity": 0.6125,
+    "sl_score": 0.5815855291257351,
+    "pathway": 0.47567105825147027,
+    "polarity": 0.6875,
     "context": null,
     "paralog": null,
     "sw_auroc": null,
     "sw_rho": null,
-    "auroc": 0.507911036036036,
-    "mf_auroc": 0.507911036036036,
-    "auprc": 0.00828586180915563,
+    "auroc": 0.4832207207207207,
+    "mf_auroc": 0.4832207207207207,
+    "auprc": 0.007569441503601524,
     "lift_1pct": 0.0,
-    "spearman": -0.02572976145328008,
+    "spearman": -0.04782054226937728,
     "active_axes": [
       "pathway",
       "polarity"
@@ -21,18 +21,18 @@
   },
   "species": {
     "bsub": {
-      "sl_score": 0.5590426536780893,
-      "pathway": 0.5055853073561783,
-      "quad_acc": 0.5862068965517241,
-      "anchor_auroc": 0.522828897847113,
-      "polarity": 0.6125,
+      "sl_score": 0.5815855291257351,
+      "pathway": 0.47567105825147027,
+      "quad_acc": 0.41379310344827586,
+      "anchor_auroc": 0.5258386341700906,
+      "polarity": 0.6875,
       "context": null,
       "paralog": null,
-      "auroc": 0.507911036036036,
-      "mf_auroc": 0.507911036036036,
-      "auprc": 0.00828586180915563,
+      "auroc": 0.4832207207207207,
+      "mf_auroc": 0.4832207207207207,
+      "auprc": 0.007569441503601524,
       "lift_1pct": 0.0,
-      "spearman": -0.02572976145328008,
+      "spearman": -0.04782054226937728,
       "n_screens": 1,
       "n_studies": 1,
       "pos": 24,
@@ -65,50 +65,40 @@
       "context": "168",
       "n": 2984,
       "pos": 24,
-      "pathway": 0.5055853073561783,
-      "quad_acc": 0.5862068965517241,
-      "anchor_auroc": 0.522828897847113,
+      "pathway": 0.47567105825147027,
+      "quad_acc": 0.41379310344827586,
+      "anchor_auroc": 0.5258386341700906,
       "n_quads": 29,
       "n_anchors": 28,
       "path_pos": 22,
-      "polarity": 0.6125,
+      "polarity": 0.6875,
       "pol_pos": 10,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.507911036036036,
-      "mf_auroc": 0.507911036036036,
-      "auprc": 0.00828586180915563,
+      "auroc": 0.4832207207207207,
+      "mf_auroc": 0.4832207207207207,
+      "auprc": 0.007569441503601524,
       "lift_1pct": 0.0,
-      "spearman": -0.02572976145328008
+      "spearman": -0.04782054226937728
     }
   },
   "paralog_sensitivity": {},
   "fit": {
-    "run": 852,
     "seeds": [
       42,
       101
     ],
     "prediction_aggregation": "mean_raw_float64",
-    "calibration_rows": 0,
+    "matched_principia": false,
     "population": {
       "xkingdom": {
-        "row_pred_sha256": "cd0f6258ee525a4871697c93a729907d40f2b0c8a879009a1b06d6b8b138a82d",
-        "fit_rows": 2126898,
-        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "fit_rows": 2559287,
         "rows": 2994,
-        "per_seed": {
-          "encoder_params": 64832,
-          "core_params": 514,
-          "head_params": 76820,
-          "peak_vram_gb": 0
-        },
-        "ensemble": {
-          "encoder_params": 129664,
-          "core_params": 1028,
-          "head_params": 153640,
-          "peak_vram_gb": 0
-        }
+        "calibration_pool_rows": 0,
+        "calibration_rows": 0,
+        "calibration_rows_sha256": null,
+        "prediction_aggregation": "mean_raw_float64",
+        "fit_rows_sha256": "85d0d59c84beeb6d2fa12e8ca69e4ffdb9b520c8d3d8667326157273848a6551"
       }
     }
   },
@@ -117,6 +107,6 @@
   "uses_text_fm": false,
   "family": "Multi-Omics Triplet Metric",
   "year": "2025",
-  "paper": "",
-  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+  "paper": "MiT4SL (bioRxiv Apr 2025)",
+  "notes": "Cell-line-adapted MiT4SL combining ESM2-3B + GO/Domain + 1-hop PPI/STRING + cancer cell-line multi-omics FiLM trained with semi-hard triplet margin loss, BCE, and signed epistasis Huber loss."
 }

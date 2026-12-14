@@ -1,18 +1,18 @@
 {
   "split": "xkingdom_target_val",
   "headline": {
-    "sl_score": 0.5309694341317037,
-    "pathway": 0.6952722015967409,
-    "polarity": 0.36666666666666664,
+    "sl_score": 0.5691083905553548,
+    "pathway": 0.7173834477773762,
+    "polarity": 0.42083333333333334,
     "context": null,
     "paralog": null,
     "sw_auroc": null,
     "sw_rho": null,
-    "auroc": 0.690427927927928,
-    "mf_auroc": 0.690427927927928,
-    "auprc": 0.015015237406013258,
+    "auroc": 0.6978462837837838,
+    "mf_auroc": 0.6978462837837838,
+    "auprc": 0.018008202312198757,
     "lift_1pct": 0.0,
-    "spearman": 0.0896167167919246,
+    "spearman": 0.09508103985223937,
     "active_axes": [
       "pathway",
       "polarity"
@@ -21,18 +21,18 @@
   },
   "species": {
     "bsub": {
-      "sl_score": 0.5309694341317037,
-      "pathway": 0.6952722015967409,
-      "quad_acc": 0.6206896551724138,
-      "anchor_auroc": 0.5765737791649165,
-      "polarity": 0.36666666666666664,
+      "sl_score": 0.5691083905553548,
+      "pathway": 0.7173834477773762,
+      "quad_acc": 0.7241379310344828,
+      "anchor_auroc": 0.6199871997043409,
+      "polarity": 0.42083333333333334,
       "context": null,
       "paralog": null,
-      "auroc": 0.690427927927928,
-      "mf_auroc": 0.690427927927928,
-      "auprc": 0.015015237406013258,
+      "auroc": 0.6978462837837838,
+      "mf_auroc": 0.6978462837837838,
+      "auprc": 0.018008202312198757,
       "lift_1pct": 0.0,
-      "spearman": 0.0896167167919246,
+      "spearman": 0.09508103985223937,
       "n_screens": 1,
       "n_studies": 1,
       "pos": 24,
@@ -65,50 +65,40 @@
       "context": "168",
       "n": 2984,
       "pos": 24,
-      "pathway": 0.6952722015967409,
-      "quad_acc": 0.6206896551724138,
-      "anchor_auroc": 0.5765737791649165,
+      "pathway": 0.7173834477773762,
+      "quad_acc": 0.7241379310344828,
+      "anchor_auroc": 0.6199871997043409,
       "n_quads": 29,
       "n_anchors": 28,
       "path_pos": 22,
-      "polarity": 0.36666666666666664,
+      "polarity": 0.42083333333333334,
       "pol_pos": 10,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.690427927927928,
-      "mf_auroc": 0.690427927927928,
-      "auprc": 0.015015237406013258,
+      "auroc": 0.6978462837837838,
+      "mf_auroc": 0.6978462837837838,
+      "auprc": 0.018008202312198757,
       "lift_1pct": 0.0,
-      "spearman": 0.0896167167919246
+      "spearman": 0.09508103985223937
     }
   },
   "paralog_sensitivity": {},
   "fit": {
-    "run": 563,
     "seeds": [
       42,
       101
     ],
     "prediction_aggregation": "mean_raw_float64",
-    "calibration_rows": 0,
+    "matched_principia": false,
     "population": {
       "xkingdom": {
-        "row_pred_sha256": "e49586449c04d190a7b83fba7a39f55879881928c841806b5ce90811390171d5",
-        "fit_rows": 2126898,
-        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "fit_rows": 2559287,
         "rows": 2994,
-        "per_seed": {
-          "encoder_params": 8908,
-          "core_params": 51840,
-          "head_params": 322,
-          "peak_vram_gb": 0
-        },
-        "ensemble": {
-          "encoder_params": 17816,
-          "core_params": 103680,
-          "head_params": 644,
-          "peak_vram_gb": 0
-        }
+        "calibration_pool_rows": 0,
+        "calibration_rows": 0,
+        "calibration_rows_sha256": null,
+        "prediction_aggregation": "mean_raw_float64",
+        "fit_rows_sha256": "85d0d59c84beeb6d2fa12e8ca69e4ffdb9b520c8d3d8667326157273848a6551"
       }
     }
   },
@@ -117,6 +107,6 @@
   "uses_text_fm": true,
   "family": "GO Semantic + BioText + Expr",
   "year": "2026",
-  "paper": "",
-  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+  "paper": "SLxGO+ (Baskar et al., bioRxiv 2026)",
+  "notes": "Network-independent SLxGO+ combining sparse CSR ontology IC similarities (GO/InterPro/Reactome/KEGG), MedCPT BioText, and cell-line basal transcriptomics via dual LightGBM + Residual MLP with signed epistasis supervision."
 }

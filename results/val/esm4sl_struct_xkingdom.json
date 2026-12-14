@@ -1,18 +1,18 @@
 {
   "split": "xkingdom_target_val",
   "headline": {
-    "sl_score": 0.5189923722224048,
-    "pathway": 0.5296514111114762,
-    "polarity": 0.5083333333333333,
+    "sl_score": 0.5045686582120446,
+    "pathway": 0.5466373164240891,
+    "polarity": 0.4625,
     "context": null,
     "paralog": null,
     "sw_auroc": null,
     "sw_rho": null,
-    "auroc": 0.5143721846846847,
-    "mf_auroc": 0.5143721846846847,
-    "auprc": 0.01030350930156784,
+    "auroc": 0.5751266891891892,
+    "mf_auroc": 0.5751266891891892,
+    "auprc": 0.011660886559067815,
     "lift_1pct": 0.0,
-    "spearman": 0.05748979268202638,
+    "spearman": 0.04731091233285866,
     "active_axes": [
       "pathway",
       "polarity"
@@ -21,18 +21,18 @@
   },
   "species": {
     "bsub": {
-      "sl_score": 0.5189923722224048,
-      "pathway": 0.5296514111114762,
-      "quad_acc": 0.4482758620689655,
-      "anchor_auroc": 0.5211235992213501,
-      "polarity": 0.5083333333333333,
+      "sl_score": 0.5045686582120446,
+      "pathway": 0.5466373164240891,
+      "quad_acc": 0.27586206896551724,
+      "anchor_auroc": 0.5333287254831537,
+      "polarity": 0.4625,
       "context": null,
       "paralog": null,
-      "auroc": 0.5143721846846847,
-      "mf_auroc": 0.5143721846846847,
-      "auprc": 0.01030350930156784,
+      "auroc": 0.5751266891891892,
+      "mf_auroc": 0.5751266891891892,
+      "auprc": 0.011660886559067815,
       "lift_1pct": 0.0,
-      "spearman": 0.05748979268202638,
+      "spearman": 0.04731091233285866,
       "n_screens": 1,
       "n_studies": 1,
       "pos": 24,
@@ -65,50 +65,40 @@
       "context": "168",
       "n": 2984,
       "pos": 24,
-      "pathway": 0.5296514111114762,
-      "quad_acc": 0.4482758620689655,
-      "anchor_auroc": 0.5211235992213501,
+      "pathway": 0.5466373164240891,
+      "quad_acc": 0.27586206896551724,
+      "anchor_auroc": 0.5333287254831537,
       "n_quads": 29,
       "n_anchors": 28,
       "path_pos": 22,
-      "polarity": 0.5083333333333333,
+      "polarity": 0.4625,
       "pol_pos": 10,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.5143721846846847,
-      "mf_auroc": 0.5143721846846847,
-      "auprc": 0.01030350930156784,
+      "auroc": 0.5751266891891892,
+      "mf_auroc": 0.5751266891891892,
+      "auprc": 0.011660886559067815,
       "lift_1pct": 0.0,
-      "spearman": 0.05748979268202638
+      "spearman": 0.04731091233285866
     }
   },
   "paralog_sensitivity": {},
   "fit": {
-    "run": 949,
     "seeds": [
       42,
       101
     ],
     "prediction_aggregation": "mean_raw_float64",
-    "calibration_rows": 0,
+    "matched_principia": false,
     "population": {
       "xkingdom": {
-        "row_pred_sha256": "8315359da4535731dc18f79670f1f23e4473db49f419f8f02c361d720503037b",
-        "fit_rows": 2126898,
-        "fit_rows_sha256": "8807fef065ca9ac7f8dd79f2ed971069af38c653c738f4f108bfcbbe93160bf8",
+        "fit_rows": 2559287,
         "rows": 2994,
-        "per_seed": {
-          "encoder_params": 10090,
-          "core_params": 54016,
-          "head_params": 126462,
-          "peak_vram_gb": 0
-        },
-        "ensemble": {
-          "encoder_params": 20180,
-          "core_params": 108032,
-          "head_params": 252924,
-          "peak_vram_gb": 0
-        }
+        "calibration_pool_rows": 0,
+        "calibration_rows": 0,
+        "calibration_rows_sha256": null,
+        "prediction_aggregation": "mean_raw_float64",
+        "fit_rows_sha256": "85d0d59c84beeb6d2fa12e8ca69e4ffdb9b520c8d3d8667326157273848a6551"
       }
     }
   },
@@ -117,6 +107,6 @@
   "uses_text_fm": false,
   "family": "PLM + 3D Structure + Omics",
   "year": "2025",
-  "paper": "",
-  "notes": "Two seeds on training rows matched to Principia. No calibration. Neural parameter counts only."
+  "paper": "ESM4SL (Yang et al., 2025) + Struct2SL",
+  "notes": "Graph-free PLM + 3D structure (ESM-C 6B, SaProt-1B, AlphaFold geometry, homology) fused via cross-attention with cancer cell-line multi-omics and signed epistasis loss."
 }
