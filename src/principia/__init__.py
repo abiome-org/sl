@@ -1,5 +1,5 @@
-"""Pure-biology recurrent world models for genetic interaction prediction."""
+"""Principia: Bidirectional looped encoder with distributional J-FFN and Deep Optimal Stopping."""
 
-from .config import CONFIGS, PrincipiaConfig
+from principia.model import PrincipiaConfig, PrincipiaModel
 
-__all__ = ["CONFIGS", "PrincipiaConfig"]
+__all__ = ["PrincipiaConfig", "PrincipiaModel"]

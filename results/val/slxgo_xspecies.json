@@ -1,18 +1,18 @@
 {
   "split": "xspecies_target_val",
   "headline": {
-    "sl_score": 0.5321852354479324,
-    "pathway": 0.5512134565140897,
-    "polarity": 0.4166278467707058,
+    "sl_score": 0.525442979265393,
+    "pathway": 0.5352798706720054,
+    "polarity": 0.39924782071968934,
     "context": 0.5,
-    "paralog": 0.6608996385069342,
+    "paralog": 0.6672442256698773,
     "sw_auroc": 0.49999999999999994,
     "sw_rho": 0.0,
-    "auroc": 0.6395405598366365,
-    "mf_auroc": 0.6096157611504063,
-    "auprc": 0.13733978762256124,
-    "lift_1pct": 6.365122339327084,
-    "spearman": 0.040038129089623634,
+    "auroc": 0.6482291992792064,
+    "mf_auroc": 0.6252512041434177,
+    "auprc": 0.11882275953075605,
+    "lift_1pct": 5.387327436733405,
+    "spearman": 0.048345113238117576,
     "active_axes": [
       "pathway",
       "polarity",
@@ -23,18 +23,18 @@
   },
   "species": {
     "human": {
-      "sl_score": 0.5321852354479324,
-      "pathway": 0.5512134565140897,
-      "quad_acc": 0.6221365876427476,
-      "anchor_auroc": 0.5212382053154772,
-      "polarity": 0.4166278467707058,
+      "sl_score": 0.525442979265393,
+      "pathway": 0.5352798706720054,
+      "quad_acc": 0.5660956121686607,
+      "anchor_auroc": 0.5316138597255342,
+      "polarity": 0.39924782071968934,
       "context": 0.5,
-      "paralog": 0.6608996385069342,
-      "auroc": 0.6395405598366365,
-      "mf_auroc": 0.6096157611504063,
-      "auprc": 0.13733978762256124,
-      "lift_1pct": 6.365122339327084,
-      "spearman": 0.040038129089623634,
+      "paralog": 0.6672442256698773,
+      "auroc": 0.6482291992792064,
+      "mf_auroc": 0.6252512041434177,
+      "auprc": 0.11882275953075605,
+      "lift_1pct": 5.387327436733405,
+      "spearman": 0.048345113238117576,
       "n_screens": 42,
       "n_studies": 13,
       "pos": 545,
@@ -69,21 +69,21 @@
       "context": "HAP1",
       "n": 12947,
       "pos": 117,
-      "pathway": 0.4696132596685083,
-      "quad_acc": 0.4696132596685083,
-      "anchor_auroc": 0.5494054456877924,
+      "pathway": 0.48066298342541436,
+      "quad_acc": 0.48066298342541436,
+      "anchor_auroc": 0.5314782772286298,
       "n_quads": 362,
       "n_anchors": 31,
       "path_pos": 111,
-      "polarity": 0.5,
+      "polarity": 0.44907407407407407,
       "pol_pos": 86,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.6783613459373397,
-      "mf_auroc": 0.6542713368729693,
-      "auprc": 0.019768279502161798,
+      "auroc": 0.6850097594446776,
+      "mf_auroc": 0.644781678421428,
+      "auprc": 0.019162206146041767,
       "lift_1pct": 3.4312595242827797,
-      "spearman": 0.0006024926963294997
+      "spearman": 0.008927498011600121
     },
     "human:chou2025:A375": {
       "species": "human",
@@ -97,15 +97,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 0.34375,
+      "polarity": 0.375,
       "pol_pos": 12,
-      "paralog": 0.7041420118343196,
+      "paralog": 0.5680473372781065,
       "para_pos": 12,
-      "auroc": 0.7485315712187959,
-      "mf_auroc": 0.6807511737089202,
-      "auprc": 0.11870830307185075,
+      "auroc": 0.6160058737151248,
+      "mf_auroc": 0.5821596244131455,
+      "auprc": 0.12627906286701995,
       "lift_1pct": 0.0,
-      "spearman": -0.0880759093772644
+      "spearman": -0.07471308753358422
     },
     "human:chou2025:K562": {
       "species": "human",
@@ -119,15 +119,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 0.08,
+      "polarity": 0.2,
       "pol_pos": 5,
-      "paralog": 0.6206896551724138,
+      "paralog": 0.4827586206896552,
       "para_pos": 5,
-      "auroc": 0.5288135593220339,
-      "mf_auroc": 0.43243243243243246,
-      "auprc": 0.05161386417200371,
+      "auroc": 0.4542372881355932,
+      "mf_auroc": 0.5135135135135135,
+      "auprc": 0.04368075430363921,
       "lift_1pct": 0.0,
-      "spearman": -0.1441401143736202
+      "spearman": -0.1445218658803882
     },
     "human:chou2025:MEL-JUSO": {
       "species": "human",
@@ -141,15 +141,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 0.4,
+      "polarity": 0.6,
       "pol_pos": 11,
-      "paralog": 0.8513513513513513,
+      "paralog": 0.8378378378378378,
       "para_pos": 11,
-      "auroc": 0.7800327332242226,
-      "mf_auroc": 0.7052631578947368,
-      "auprc": 0.1458613689137268,
+      "auroc": 0.7613747954173486,
+      "mf_auroc": 0.6052631578947368,
+      "auprc": 0.17703730952342253,
       "lift_1pct": 0.0,
-      "spearman": -0.14912805071523705
+      "spearman": -0.14457305489262554
     },
     "human:flister2025:A549": {
       "species": "human",
@@ -163,15 +163,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 0.42857142857142855,
+      "polarity": 0.8571428571428571,
       "pol_pos": 5,
-      "paralog": 0.5633802816901409,
+      "paralog": 0.676056338028169,
       "para_pos": 11,
-      "auroc": 0.5282758620689655,
-      "mf_auroc": 0.7213114754098361,
-      "auprc": 0.06935545475638703,
-      "lift_1pct": 0.0,
-      "spearman": 0.08165727953682482
+      "auroc": 0.5514942528735632,
+      "mf_auroc": 0.6557377049180327,
+      "auprc": 0.08704403686152551,
+      "lift_1pct": 6.777777777777778,
+      "spearman": 0.09972932815793414
     },
     "human:flister2025:DETROIT562": {
       "species": "human",
@@ -185,15 +185,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 0.46153846153846156,
+      "polarity": 0.6153846153846154,
       "pol_pos": 5,
-      "paralog": 0.5217391304347826,
+      "paralog": 0.6376811594202898,
       "para_pos": 12,
-      "auroc": 0.6178483438269915,
-      "mf_auroc": 0.7138263665594855,
-      "auprc": 0.06034267563505396,
+      "auroc": 0.6515192992061319,
+      "mf_auroc": 0.6463022508038585,
+      "auprc": 0.06353769610664109,
       "lift_1pct": 0.0,
-      "spearman": 0.042762404774503104
+      "spearman": 0.002403850866704237
     },
     "human:flister2025:HSC2": {
       "species": "human",
@@ -209,13 +209,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 3,
-      "paralog": 0.68,
+      "paralog": 0.6133333333333333,
       "para_pos": 11,
-      "auroc": 0.6599378881987578,
-      "mf_auroc": 0.737410071942446,
-      "auprc": 0.07626749366935927,
-      "lift_1pct": 0.0,
-      "spearman": 0.07729506506607141
+      "auroc": 0.7008281573498965,
+      "mf_auroc": 0.7014388489208633,
+      "auprc": 0.09610931826054991,
+      "lift_1pct": 9.277777777777777,
+      "spearman": 0.03044382660504571
     },
     "human:flister2025:HT-29": {
       "species": "human",
@@ -231,13 +231,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 0,
-      "paralog": 0.46153846153846156,
+      "paralog": 0.6923076923076923,
       "para_pos": 15,
-      "auroc": 0.6212438853948288,
-      "mf_auroc": 0.6627906976744186,
-      "auprc": 0.0903109081723275,
+      "auroc": 0.6072676450034941,
+      "mf_auroc": 0.5813953488372093,
+      "auprc": 0.10048705721964998,
       "lift_1pct": 6.222222222222222,
-      "spearman": 0.03323312254157567
+      "spearman": -0.02874519866070741
     },
     "human:flister2025:LS180": {
       "species": "human",
@@ -253,13 +253,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 3,
-      "paralog": 0.7096774193548387,
+      "paralog": 0.4838709677419355,
       "para_pos": 7,
-      "auroc": 0.7221350078492935,
-      "mf_auroc": 0.7915309446254072,
-      "auprc": 0.12182389355256461,
+      "auroc": 0.662742019884877,
+      "mf_auroc": 0.6872964169381107,
+      "auprc": 0.11657731647537488,
       "lift_1pct": 7.871794871794871,
-      "spearman": 0.06365622557772062
+      "spearman": 0.026258834804136887
     },
     "human:flister2025:MIAPACA2": {
       "species": "human",
@@ -275,13 +275,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 4,
-      "paralog": 0.5522388059701493,
+      "paralog": 0.7164179104477612,
       "para_pos": 11,
-      "auroc": 0.646203958907542,
-      "mf_auroc": 0.7253521126760564,
-      "auprc": 0.09351706856108268,
-      "lift_1pct": 0.0,
-      "spearman": 0.16387426792201057
+      "auroc": 0.6477073415184165,
+      "mf_auroc": 0.6725352112676056,
+      "auprc": 0.12185594657105393,
+      "lift_1pct": 8.205128205128204,
+      "spearman": 0.16630608290411286
     },
     "human:flister2025:MKN74": {
       "species": "human",
@@ -297,13 +297,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 3,
-      "paralog": 0.6190476190476191,
+      "paralog": 0.6825396825396826,
       "para_pos": 12,
-      "auroc": 0.6201754385964913,
-      "mf_auroc": 0.6538461538461539,
-      "auprc": 0.09056328749323297,
+      "auroc": 0.6574561403508772,
+      "mf_auroc": 0.6346153846153846,
+      "auprc": 0.11997671596999693,
       "lift_1pct": 7.088888888888888,
-      "spearman": 0.1287073181675416
+      "spearman": 0.06796295940191485
     },
     "human:flister2025:PANC1": {
       "species": "human",
@@ -317,15 +317,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 1.0,
+      "polarity": 0.9166666666666666,
       "pol_pos": 5,
-      "paralog": 0.8,
+      "paralog": 0.6909090909090909,
       "para_pos": 9,
-      "auroc": 0.7360248447204969,
-      "mf_auroc": 0.7874659400544959,
-      "auprc": 0.11001670947187836,
-      "lift_1pct": 0.0,
-      "spearman": 0.03685360546441142
+      "auroc": 0.6257763975155279,
+      "mf_auroc": 0.662125340599455,
+      "auprc": 0.127772703748288,
+      "lift_1pct": 8.0,
+      "spearman": 0.009988227425558894
     },
     "human:flister2025:RKO": {
       "species": "human",
@@ -341,13 +341,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 4,
-      "paralog": 0.6779661016949152,
+      "paralog": 0.5932203389830508,
       "para_pos": 11,
-      "auroc": 0.6807291666666667,
-      "mf_auroc": 0.7757575757575758,
-      "auprc": 0.08574862944250679,
+      "auroc": 0.575,
+      "mf_auroc": 0.5757575757575758,
+      "auprc": 0.0833019921440151,
       "lift_1pct": 9.222222222222221,
-      "spearman": 0.16924713881607975
+      "spearman": 0.13787418270970184
     },
     "human:flister2025:SNU1": {
       "species": "human",
@@ -363,13 +363,13 @@
       "path_pos": 0,
       "polarity": 1.0,
       "pol_pos": 5,
-      "paralog": 0.6046511627906976,
+      "paralog": 0.627906976744186,
       "para_pos": 10,
-      "auroc": 0.655982905982906,
-      "mf_auroc": 0.6235294117647059,
-      "auprc": 0.11139625336799207,
-      "lift_1pct": 0.0,
-      "spearman": 0.07272910124957109
+      "auroc": 0.58993783993784,
+      "mf_auroc": 0.611764705882353,
+      "auprc": 0.13305017425843207,
+      "lift_1pct": 5.62962962962963,
+      "spearman": 0.04100610521205355
     },
     "human:flister2025:SW1463": {
       "species": "human",
@@ -387,11 +387,11 @@
       "pol_pos": 0,
       "paralog": null,
       "para_pos": 4,
-      "auroc": 0.5717871485943775,
-      "mf_auroc": 0.5982905982905983,
-      "auprc": 0.027152498652471335,
+      "auroc": 0.6621485943775101,
+      "mf_auroc": 0.6581196581196581,
+      "auprc": 0.028246047834300517,
       "lift_1pct": 0.0,
-      "spearman": 0.088068036556404
+      "spearman": 0.0852058684918173
     },
     "human:flister2025:T84": {
       "species": "human",
@@ -407,13 +407,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 3,
-      "paralog": 0.6363636363636364,
+      "paralog": 0.6818181818181818,
       "para_pos": 5,
-      "auroc": 0.7547065337763013,
-      "mf_auroc": 0.8802816901408451,
-      "auprc": 0.08539695362507414,
-      "lift_1pct": 0.0,
-      "spearman": 0.11577830199754865
+      "auroc": 0.7535991140642303,
+      "mf_auroc": 0.852112676056338,
+      "auprc": 0.11882707192078713,
+      "lift_1pct": 17.055555555555557,
+      "spearman": 0.1627127120859442
     },
     "human:flister2025_paralogome:NCIH1299": {
       "species": "human",
@@ -427,15 +427,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 0.2,
+      "polarity": 0.5,
       "pol_pos": 6,
-      "paralog": 0.5401785714285714,
+      "paralog": 0.5669642857142858,
       "para_pos": 9,
-      "auroc": 0.6555439694125825,
-      "mf_auroc": 0.5794797687861272,
-      "auprc": 0.022271314260758308,
-      "lift_1pct": 0.0,
-      "spearman": -0.0043120663841018005
+      "auroc": 0.6496350364963503,
+      "mf_auroc": 0.6315028901734104,
+      "auprc": 0.0260275850098862,
+      "lift_1pct": 10.755555555555556,
+      "spearman": -0.03847935020816196
     },
     "human:harle2025:KP4|ACH-000265": {
       "species": "human",
@@ -453,11 +453,11 @@
       "pol_pos": 1,
       "paralog": null,
       "para_pos": 5,
-      "auroc": 0.7714285714285715,
-      "mf_auroc": 0.8333333333333334,
-      "auprc": 0.4412698412698413,
+      "auroc": 0.7333333333333333,
+      "mf_auroc": 0.6666666666666666,
+      "auprc": 0.4475033738191633,
       "lift_1pct": 0.0,
-      "spearman": 0.2681992337164751
+      "spearman": 0.2917350848385331
     },
     "human:harle2025:LCLC-97TM1|ACH-000596": {
       "species": "human",
@@ -475,11 +475,11 @@
       "pol_pos": 3,
       "paralog": null,
       "para_pos": 5,
-      "auroc": 0.79,
-      "mf_auroc": 0.875,
-      "auprc": 0.44345238095238093,
+      "auroc": 0.67,
+      "mf_auroc": 0.75,
+      "auprc": 0.32036199095022627,
       "lift_1pct": 0.0,
-      "spearman": 0.5459677419354839
+      "spearman": 0.4838709677419355
     },
     "human:herken2026:K562": {
       "species": "human",
@@ -487,9 +487,9 @@
       "context": "K562",
       "n": 459,
       "pos": 18,
-      "pathway": 0.7230769230769231,
-      "quad_acc": 0.7586206896551724,
-      "anchor_auroc": 0.63726492517763,
+      "pathway": 0.6846153846153846,
+      "quad_acc": 0.6551724137931034,
+      "anchor_auroc": 0.6594048192544077,
       "n_quads": 29,
       "n_anchors": 18,
       "path_pos": 17,
@@ -497,11 +497,11 @@
       "pol_pos": 1,
       "paralog": null,
       "para_pos": 1,
-      "auroc": 0.6016628873771731,
-      "mf_auroc": 0.5408163265306123,
-      "auprc": 0.2070516105758361,
-      "lift_1pct": 15.299999999999999,
-      "spearman": -0.0014142008150363169
+      "auroc": 0.6452506928697405,
+      "mf_auroc": 0.5204081632653061,
+      "auprc": 0.14405826581423542,
+      "lift_1pct": 10.200000000000001,
+      "spearman": 0.06298920209411692
     },
     "human:horlbeck2018:JURKAT": {
       "species": "human",
@@ -509,9 +509,9 @@
       "context": "JURKAT",
       "n": 999,
       "pos": 6,
-      "pathway": 0.48284313725490197,
+      "pathway": 0.6102941176470589,
       "quad_acc": null,
-      "anchor_auroc": 0.4084116186475862,
+      "anchor_auroc": 0.5802665285921288,
       "n_quads": 0,
       "n_anchors": 9,
       "path_pos": 6,
@@ -519,11 +519,11 @@
       "pol_pos": 0,
       "paralog": null,
       "para_pos": 0,
-      "auroc": 0.47499160792212153,
-      "mf_auroc": 0.4588045234248788,
-      "auprc": 0.006366970615482393,
+      "auroc": 0.6584424303457536,
+      "mf_auroc": 0.5993537964458805,
+      "auprc": 0.010752166139047182,
       "lift_1pct": 0.0,
-      "spearman": 0.021982559780168626
+      "spearman": 0.043108722078116356
     },
     "human:horlbeck2018:K562": {
       "species": "human",
@@ -531,21 +531,21 @@
       "context": "K562",
       "n": 1415,
       "pos": 21,
-      "pathway": 0.6530612244897959,
-      "quad_acc": 0.6530612244897959,
-      "anchor_auroc": 0.5103295311314956,
+      "pathway": 0.5714285714285714,
+      "quad_acc": 0.5714285714285714,
+      "anchor_auroc": 0.5450126265595847,
       "n_quads": 49,
       "n_anchors": 26,
       "path_pos": 20,
-      "polarity": 0.16666666666666666,
+      "polarity": 0.041666666666666664,
       "pol_pos": 6,
       "paralog": null,
       "para_pos": 0,
-      "auroc": 0.5373368859739017,
-      "mf_auroc": 0.5353535353535354,
-      "auprc": 0.01819089657813405,
-      "lift_1pct": 0.0,
-      "spearman": -0.03744847615644524
+      "auroc": 0.5491904078704652,
+      "mf_auroc": 0.5555555555555556,
+      "auprc": 0.02352360201746287,
+      "lift_1pct": 4.812925170068027,
+      "spearman": -0.02816761390308029
     },
     "human:klingbeil2024:A549": {
       "species": "human",
@@ -561,13 +561,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 0,
-      "paralog": 0.5416666666666666,
+      "paralog": 0.5833333333333334,
       "para_pos": 10,
-      "auroc": 0.476056338028169,
-      "mf_auroc": 0.5166666666666667,
-      "auprc": 0.06665187840100047,
+      "auroc": 0.5584507042253521,
+      "mf_auroc": 0.65,
+      "auprc": 0.07557867595027794,
       "lift_1pct": 0.0,
-      "spearman": 0.01079148982702178
+      "spearman": 0.12066785584920617
     },
     "human:klingbeil2024:ASPC1": {
       "species": "human",
@@ -585,11 +585,11 @@
       "pol_pos": 0,
       "paralog": 0.9285714285714286,
       "para_pos": 7,
-      "auroc": 0.5503105590062112,
-      "mf_auroc": 0.6060606060606061,
-      "auprc": 0.06713374989395045,
+      "auroc": 0.6149068322981367,
+      "mf_auroc": 0.803030303030303,
+      "auprc": 0.07826652805644403,
       "lift_1pct": 0.0,
-      "spearman": 0.2021607921475363
+      "spearman": 0.23200306654197825
     },
     "human:klingbeil2024:CORL311": {
       "species": "human",
@@ -603,15 +603,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 0.6875,
+      "polarity": 0.5625,
       "pol_pos": 6,
-      "paralog": 0.5,
+      "paralog": 0.4090909090909091,
       "para_pos": 12,
-      "auroc": 0.5727119595732735,
-      "mf_auroc": 0.6746031746031746,
-      "auprc": 0.1352378152412293,
+      "auroc": 0.4705221785513756,
+      "mf_auroc": 0.5555555555555556,
+      "auprc": 0.08671092639266459,
       "lift_1pct": 0.0,
-      "spearman": 0.06307389540883673
+      "spearman": 0.05709554323565411
     },
     "human:klingbeil2024:HPAFII": {
       "species": "human",
@@ -627,13 +627,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 2,
-      "paralog": 0.6428571428571429,
+      "paralog": 0.5714285714285714,
       "para_pos": 6,
-      "auroc": 0.6364692218350755,
-      "mf_auroc": 0.5303030303030303,
-      "auprc": 0.08144021129130337,
+      "auroc": 0.6806039488966318,
+      "mf_auroc": 0.5757575757575758,
+      "auprc": 0.08764751774050865,
       "lift_1pct": 0.0,
-      "spearman": 0.08739766017057043
+      "spearman": 0.10857430880952824
     },
     "human:klingbeil2024:MDAMB231": {
       "species": "human",
@@ -649,13 +649,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 4,
-      "paralog": 0.75,
+      "paralog": 0.8125,
       "para_pos": 7,
-      "auroc": 0.49081364829396323,
-      "mf_auroc": 0.5454545454545454,
-      "auprc": 0.07872946819784442,
+      "auroc": 0.6220472440944882,
+      "mf_auroc": 0.696969696969697,
+      "auprc": 0.09708480680008155,
       "lift_1pct": 0.0,
-      "spearman": 0.23380784633406754
+      "spearman": 0.22327118491337855
     },
     "human:klingbeil2024:NCI-H1048": {
       "species": "human",
@@ -671,13 +671,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 0,
-      "paralog": 0.8695652173913043,
+      "paralog": 0.9347826086956522,
       "para_pos": 6,
-      "auroc": 0.5928571428571429,
-      "mf_auroc": 0.6428571428571429,
-      "auprc": 0.05591783947047105,
+      "auroc": 0.6892857142857143,
+      "mf_auroc": 0.7142857142857143,
+      "auprc": 0.06986042492886112,
       "lift_1pct": 0.0,
-      "spearman": -0.026776461469806497
+      "spearman": 0.05319618636306673
     },
     "human:klingbeil2024:NCI-H209": {
       "species": "human",
@@ -693,13 +693,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 1,
-      "paralog": 0.8333333333333334,
+      "paralog": 0.5,
       "para_pos": 5,
-      "auroc": 0.5125313283208021,
-      "mf_auroc": 0.5686274509803921,
-      "auprc": 0.05054191523326329,
+      "auroc": 0.5338345864661654,
+      "mf_auroc": 0.6078431372549019,
+      "auprc": 0.0520296702047279,
       "lift_1pct": 0.0,
-      "spearman": 0.1606437646235595
+      "spearman": 0.1003258183726575
     },
     "human:klingbeil2024:NCIH1299": {
       "species": "human",
@@ -715,13 +715,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 0,
-      "paralog": 0.6,
+      "paralog": 0.8,
       "para_pos": 7,
-      "auroc": 0.41785714285714287,
-      "mf_auroc": 0.51,
-      "auprc": 0.049682938606381205,
+      "auroc": 0.6401785714285714,
+      "mf_auroc": 0.76,
+      "auprc": 0.07947629437185501,
       "lift_1pct": 0.0,
-      "spearman": -0.020311915805683783
+      "spearman": 0.07102692337591668
     },
     "human:klingbeil2024:NOMO1": {
       "species": "human",
@@ -739,11 +739,11 @@
       "pol_pos": 0,
       "paralog": null,
       "para_pos": 4,
-      "auroc": 0.3825396825396825,
-      "mf_auroc": 0.425531914893617,
-      "auprc": 0.03677716677716677,
+      "auroc": 0.5158730158730159,
+      "mf_auroc": 0.40425531914893614,
+      "auprc": 0.04505616256127384,
       "lift_1pct": 0.0,
-      "spearman": -0.027946310228312208
+      "spearman": 0.11357738906416262
     },
     "human:klingbeil2024:PATU8902": {
       "species": "human",
@@ -759,13 +759,13 @@
       "path_pos": 1,
       "polarity": null,
       "pol_pos": 2,
-      "paralog": 0.5681818181818182,
+      "paralog": 0.6590909090909091,
       "para_pos": 20,
-      "auroc": 0.558719646799117,
-      "mf_auroc": 0.6170212765957447,
-      "auprc": 0.19905557416772726,
+      "auroc": 0.5368653421633555,
+      "mf_auroc": 0.574468085106383,
+      "auprc": 0.1711509258864834,
       "lift_1pct": 0.0,
-      "spearman": 0.09007447697257327
+      "spearman": 0.13212286034234522
     },
     "human:klingbeil2024:RD": {
       "species": "human",
@@ -781,13 +781,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 0,
-      "paralog": 0.8461538461538461,
+      "paralog": 0.8076923076923077,
       "para_pos": 7,
-      "auroc": 0.5323660714285714,
-      "mf_auroc": 0.6630434782608695,
-      "auprc": 0.05854298550501346,
+      "auroc": 0.6506696428571429,
+      "mf_auroc": 0.8586956521739131,
+      "auprc": 0.0783730725947707,
       "lift_1pct": 0.0,
-      "spearman": 0.04653518024156663
+      "spearman": 0.12104467302630348
     },
     "human:klingbeil2024:RH30": {
       "species": "human",
@@ -801,15 +801,15 @@
       "n_quads": 0,
       "n_anchors": 0,
       "path_pos": 0,
-      "polarity": 0.42857142857142855,
+      "polarity": 0.2857142857142857,
       "pol_pos": 9,
-      "paralog": 0.6923076923076923,
+      "paralog": 0.5384615384615384,
       "para_pos": 14,
-      "auroc": 0.4951366373320982,
-      "mf_auroc": 0.41379310344827586,
-      "auprc": 0.12084807328296066,
+      "auroc": 0.48031496062992124,
+      "mf_auroc": 0.4827586206896552,
+      "auprc": 0.11084898640940945,
       "lift_1pct": 0.0,
-      "spearman": -0.1285659963493461
+      "spearman": -0.08547215496368038
     },
     "human:klingbeil2024:YAPC": {
       "species": "human",
@@ -825,13 +825,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 0,
-      "paralog": 0.673469387755102,
+      "paralog": 0.7142857142857143,
       "para_pos": 11,
-      "auroc": 0.5497835497835498,
-      "mf_auroc": 0.6275862068965518,
-      "auprc": 0.0795584337438036,
+      "auroc": 0.6029684601113172,
+      "mf_auroc": 0.7793103448275862,
+      "auprc": 0.08706942871982727,
       "lift_1pct": 0.0,
-      "spearman": 0.14005893279014967
+      "spearman": 0.13480457406074914
     },
     "human:najm2023:Reh": {
       "species": "human",
@@ -849,11 +849,11 @@
       "pol_pos": 3,
       "paralog": null,
       "para_pos": 1,
-      "auroc": 0.5313333333333333,
-      "mf_auroc": 0.5428571428571428,
-      "auprc": 0.05317580677047948,
-      "lift_1pct": 16.866666666666667,
-      "spearman": 0.10485579575966507
+      "auroc": 0.7643333333333333,
+      "mf_auroc": 0.8122448979591836,
+      "auprc": 0.07609061248590614,
+      "lift_1pct": 0.0,
+      "spearman": 0.0892079521924136
     },
     "human:najm2023:THP-1": {
       "species": "human",
@@ -871,11 +871,11 @@
       "pol_pos": 4,
       "paralog": null,
       "para_pos": 1,
-      "auroc": 0.6987202925045704,
-      "mf_auroc": 0.6627218934911243,
-      "auprc": 0.037895818100879414,
+      "auroc": 0.5616087751371115,
+      "mf_auroc": 0.6094674556213018,
+      "auprc": 0.038029498763907446,
       "lift_1pct": 0.0,
-      "spearman": -0.05451030509475674
+      "spearman": -0.04149468818365658
     },
     "human:parrish2021:HELA": {
       "species": "human",
@@ -891,13 +891,13 @@
       "path_pos": 0,
       "polarity": null,
       "pol_pos": 1,
-      "paralog": 0.7058823529411765,
+      "paralog": 0.8235294117647058,
       "para_pos": 7,
-      "auroc": 0.7689594356261023,
-      "mf_auroc": 0.8333333333333334,
-      "auprc": 0.2765827865602434,
+      "auroc": 0.8465608465608465,
+      "mf_auroc": 0.8958333333333334,
+      "auprc": 0.35392965696917067,
       "lift_1pct": 0.0,
-      "spearman": 0.08661974729390459
+      "spearman": 0.08854591101782112
     },
     "human:simpson2023:K562": {
       "species": "human",
@@ -915,11 +915,11 @@
       "pol_pos": 1,
       "paralog": null,
       "para_pos": 2,
-      "auroc": 0.8696793002915452,
-      "mf_auroc": 0.870020964360587,
-      "auprc": 0.470667743189498,
-      "lift_1pct": 59.014285714285705,
-      "spearman": 0.04256299444950521
+      "auroc": 0.8823615160349855,
+      "mf_auroc": 0.8490566037735849,
+      "auprc": 0.2203125,
+      "lift_1pct": 39.34285714285714,
+      "spearman": 0.01587489613202724
     },
     "human:spidr2025:RPE1": {
       "species": "human",
@@ -927,21 +927,21 @@
       "context": "RPE1",
       "n": 2009,
       "pos": 10,
-      "pathway": 0.47058823529411764,
+      "pathway": 0.3795782463928968,
       "quad_acc": null,
-      "anchor_auroc": 0.40311771962806936,
+      "anchor_auroc": 0.330439844777062,
       "n_quads": 10,
       "n_anchors": 12,
       "path_pos": 9,
-      "polarity": 0.42857142857142855,
+      "polarity": 0.14285714285714285,
       "pol_pos": 8,
       "paralog": null,
       "para_pos": 0,
-      "auroc": 0.44097048524262134,
-      "mf_auroc": 0.3784933171324423,
-      "auprc": 0.00475205020793875,
+      "auroc": 0.332216108054027,
+      "mf_auroc": 0.26913730255164037,
+      "auprc": 0.0038390458775809143,
       "lift_1pct": 0.0,
-      "spearman": -0.010533806420497742
+      "spearman": 0.017426355952224772
     },
     "human:thompson2021:A375": {
       "species": "human",
@@ -959,11 +959,11 @@
       "pol_pos": 0,
       "paralog": null,
       "para_pos": 4,
-      "auroc": 0.7174603174603175,
-      "mf_auroc": 0.5217391304347826,
-      "auprc": 0.44738770685579193,
-      "lift_1pct": 13.6,
-      "spearman": 0.2895397329953292
+      "auroc": 0.7682539682539683,
+      "mf_auroc": 0.6521739130434783,
+      "auprc": 0.2780384226491405,
+      "lift_1pct": 0.0,
+      "spearman": 0.2374699393060274
     },
     "human:thompson2021:MeWo": {
       "species": "human",
@@ -981,16 +981,16 @@
       "pol_pos": 0,
       "paralog": null,
       "para_pos": 3,
-      "auroc": 0.7212121212121212,
-      "mf_auroc": 0.06666666666666667,
-      "auprc": 0.37945841392649904,
+      "auroc": 0.6515151515151515,
+      "mf_auroc": 0.4666666666666667,
+      "auprc": 0.35723946784922395,
       "lift_1pct": 14.2,
-      "spearman": -0.02569297060904239
+      "spearman": 0.030709370377516247
     }
   },
   "paralog_sensitivity": {
     "human": {
-      "within_auc": 0.760893375763326,
+      "within_auc": 0.6849549732051123,
       "within_comparisons": 94,
       "matched_comparisons": 1510,
       "orthogroups": 16,
@@ -1005,7 +1005,6 @@
       101
     ],
     "prediction_aggregation": "mean_raw_float64",
-    "matched_principia": false,
     "population": {
       "xspecies": {
         "fit_rows": 2009528,
@@ -1024,5 +1023,5 @@
   "family": "GO Semantic + BioText + Expr",
   "year": "2026",
   "paper": "SLxGO+ (Baskar et al., bioRxiv 2026)",
-  "notes": "Network-independent SLxGO+ combining sparse CSR ontology IC similarities (GO/InterPro/Reactome/KEGG), MedCPT BioText, and cell-line basal transcriptomics via dual LightGBM + Residual MLP with signed epistasis supervision."
+  "notes": "Strictly network-independent SLxGO+ combining aspect-separated GO/PANTHER/domain/pathway sparse CSR IC similarities, CV3-safe ANN functional-topology approximation, full-dim MedCPT semantic cross-encoder with gated cell-line transcriptomic FiLM, and full-data LightGBM binary + signed epistasis + polarity heads."
 }

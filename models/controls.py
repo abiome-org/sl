@@ -1,4 +1,4 @@
-"""Null and shortcut controls across all benchmark tracks (main, xspecies, xmech, xkingdom, loao).
+"""Null and shortcut controls across all benchmark tracks (main, xspecies, xmech).
 
 Controls explicitly audit benchmark shortcut resistance:
   - `random`: standard Gaussian noise (target 0.500 across all axes)
@@ -15,7 +15,6 @@ import polars as pl
 from _common import reference_args, reference_folds
 from sklearn.linear_model import Ridge
 
-from sl.ancestry import combine_loao_folds, evaluate_loao_fold
 from sl.data import ALL_SPECIES, DATA_DIR
 from sl.eval import _fmt_num, evaluate_df, save_result
 from sl.features import load_gene_embeddings, load_gene_sets, load_pair_edges
@@ -126,10 +125,8 @@ def _score_marginal_ridge(
         if sp not in cache:
             continue
         sub_tr = tr_df.filter((pl.col("species") == sp) & (pl.col("gi_class") >= 0))
-        if len(sub_tr) > 150_000:
-            pos_s = sub_tr.filter(pl.col("label") == 1)
-            neg_s = sub_tr.filter(pl.col("label") == 0).sample(n=min(120_000, len(sub_tr) - len(pos_s)), seed=0)
-            sub_tr = pl.concat([pos_s, neg_s])
+        if sub_tr.height == 0:
+            continue
         X_s = _build_marginal_X(sub_tr, sp, cache, ex_g, ex_mean)
         mu_s, sd_s = X_s.mean(0), X_s.std(0) + 1e-6
         X_all_tr.append((X_s - mu_s) / sd_s)
@@ -148,10 +145,6 @@ def _score_marginal_ridge(
         X_te = _build_marginal_X(sub_te, sp, cache, ex_g, ex_mean)
         if sp in tr_sps:
             sub_tr = tr_df.filter((pl.col("species") == sp) & (pl.col("gi_class") >= 0))
-            if len(sub_tr) > 200_000:
-                pos_s = sub_tr.filter(pl.col("label") == 1)
-                neg_s = sub_tr.filter(pl.col("label") == 0).sample(n=min(160_000, len(sub_tr) - len(pos_s)), seed=0)
-                sub_tr = pl.concat([pos_s, neg_s])
             X_tr = _build_marginal_X(sub_tr, sp, cache, ex_g, ex_mean)
             y_tr = sub_tr["label"].to_numpy().astype(np.float64)
             mu, sd = X_tr.mean(0), X_tr.std(0) + 1e-6
@@ -202,7 +195,6 @@ def run_controls() -> None:
         "marginal_ridge": "Ridge on sums and extrema of single-gene marginals",
         "bio_prior": "Label-free similarity prior using paralogy, PPI, GO and ESM-C 6B cosine",
     }
-    folds = {k: {} for k in notes}
     for key, split, tr, _, te in reference_folds(args):
         # Stable across runs that request different subsets of tracks.
         rng = np.random.default_rng([ord(c) for c in key])
@@ -217,17 +209,9 @@ def run_controls() -> None:
             frame = te.select("row_id").with_columns(pl.Series("pred", pred))
             if args.save_preds_dir:
                 frame.write_parquet(args.save_preds_dir / f"{name}_{key}_{args.split}_preds.parquet")
-            if key.startswith("loao_"):
-                folds[name][key[-3:].upper()] = evaluate_loao_fold(frame, split)
-            else:
-                res = evaluate_df(te, frame, split_name=split)
-                save_result(name, res, family="control", notes=notes[name], track=key)
-                _print_row(key, name, res)
-    if "loao" in args.tracks:
-        for name, by_ancestry in folds.items():
-            res = combine_loao_folds(by_ancestry)
-            save_result(name, res, family="control", notes=notes[name], track="loao")
-            _print_row("loao", name, res)
+            res = evaluate_df(te, frame, split_name=split)
+            save_result(name, res, family="control", notes=notes[name], track=key)
+            _print_row(key, name, res)
 
 
 if __name__ == "__main__":

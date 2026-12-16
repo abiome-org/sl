@@ -387,10 +387,54 @@ def _extract_signed_screen_rows(raw: pl.DataFrame) -> pl.DataFrame:
     return labeled
 
 
+def _norm_context_key(name: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(name).split("|", 1)[0].upper())
+
+
+def _canonical_context_map(frames: list[pl.DataFrame]) -> dict[str, str]:
+    """Canonicalize human cell-line context spellings via DepMap ModelID/RRID aliases."""
+    counts: dict[str, int] = {}
+    for df in frames:
+        for ctx, n in df.group_by("context").len().iter_rows():
+            counts[ctx] = counts.get(ctx, 0) + n
+    contexts = list(counts)
+    parent: dict[str, str] = {}
+
+    def root(key: str) -> str:
+        parent.setdefault(key, key)
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    def link(*keys: str) -> None:
+        ids = [root(k) for k in keys if k]
+        if ids:
+            best = min(ids, key=lambda k: (not k.startswith("CVCL_"), not k.startswith("ACH-"), k))
+            for key in ids:
+                parent[key] = best
+
+    obs_path = DATA_DIR / "outcomes/depmap_26q1/obs.parquet"
+    if obs_path.exists():
+        for r in pl.read_parquet(obs_path).iter_rows(named=True):
+            link(
+                r["ModelID"],
+                (r["RRID"] or "").removeprefix("RRID:"),
+                *(_norm_context_key(r[k]) for k in ("CellLineName", "StrippedCellLineName", "cell") if r.get(k)),
+            )
+    for ctx in contexts:
+        name, *suffix = ctx.upper().split("|")
+        link(
+            _norm_context_key(name),
+            *(k.removeprefix("RRID:") for k in (name, *suffix) if k.startswith(("ACH-", "CVCL_", "RRID:CVCL_"))),
+        )
+    identities = {ctx: root(_norm_context_key(ctx)) for ctx in contexts}
+    canonical = {identities[c]: c for c in sorted(counts, key=lambda c: (counts[c], c))}
+    return {ctx: canonical[key] for ctx, key in identities.items()}
+
+
 def _screen_rows() -> pl.DataFrame:
     """Canonicalize before computing cutoffs. Count repeated measurements only once."""
-    from sl.ancestry import _canonical_context_map
-
     paths = [p for folder in ("screens", "screens_extra")
              for p in sorted((DATA_DIR / folder).glob("*.parquet"))]
     keys = ["species", "source", "context", "gene_a", "gene_b"]
@@ -474,9 +518,6 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
         SLB_DIR / "pairs_xmech_train.parquet",
         SLB_DIR / "pairs_xmech_val.parquet",
         SLB_DIR / "pairs_xmech_test.parquet",
-        SLB_DIR / "pairs_xkingdom_train.parquet",
-        SLB_DIR / "pairs_xkingdom_val.parquet",
-        SLB_DIR / "pairs_xkingdom_test.parquet",
     ]
     if not force and all(p.exists() for p in out_files):
         return {p.stem: pl.scan_parquet(p).select(pl.len()).collect().item() for p in out_files}
@@ -573,17 +614,6 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
     counts["pairs_xmech_test"] = _write(
         "xmech_test", annotated.filter(pl.col("mechanism").is_in(KD_MECHANISMS) & (pl.col("split") == "test"))
     )
-
-    # Track: Cross-Kingdom (eukaryote train/val orthogroups -> prokaryote B. subtilis test orthogroups)
-    counts["pairs_xkingdom_train"] = _write(
-        "xkingdom_train", annotated.filter((pl.col("species") != "bsub") & (pl.col("split") == "train"))
-    )
-    counts["pairs_xkingdom_val"] = _write(
-        "xkingdom_val", annotated.filter((pl.col("species") != "bsub") & (pl.col("split") == "val"))
-    )
-    counts["pairs_xkingdom_test"] = _write(
-        "xkingdom_test", annotated.filter((pl.col("species") == "bsub") & (pl.col("split") == "test"))
-    )
     return counts
 
 
@@ -591,26 +621,55 @@ def _target_validation(track: str) -> pl.DataFrame:
     """Mirror each OOD evaluation population using validation orthogroups only."""
     if track == "xspecies":
         return load_split("val", species="human")
-    if track == "xkingdom":
-        return load_split("val", species="bsub")
     if track == "xmech":
         return load_split("val").filter(pl.col("mechanism").is_in(KD_MECHANISMS))
-    if not re.fullmatch(r"loao_(afr|eas|eur)", track):
-        raise ValueError(f"Unknown target validation population {track}")
-    from .ancestry import LOAO_ANCESTRIES
+    raise ValueError(f"Unknown target validation population {track}")
 
-    # Each validation ancestry occurs in both other folds with canonical
-    # cell names. They must agree on the rows and their order.
-    target = track[-3:].upper()
-    mapping = pl.read_parquet(SLB_DIR / "human_context_ancestry.parquet")
-    cells = mapping.filter(pl.col("ancestry") == target)["context"].to_list()
-    first, second = [
-        load_split(f"loao_no_{anc.lower()}_val").filter(pl.col("context").is_in(cells)).drop("row_id")
-        for anc in LOAO_ANCESTRIES if anc != target
-    ]
-    if not first.height or not first.equals(second):
-        raise ValueError(f"Inconsistent target validation rows for {target}")
-    return first.with_row_index("row_id")
+
+def orthogroup_kfold_splits(
+    df: pl.DataFrame,
+    *,
+    k: int = 5,
+    seed: int = 42,
+) -> list[tuple[pl.DataFrame, pl.DataFrame]]:
+    """Size-balanced orthogroup-disjoint K-fold CV (both endpoints in fold for val, neither for train)."""
+    if k < 2:
+        raise ValueError("k must be >= 2")
+    # Count positive pairs per orthogroup for greedy load balancing across folds.
+    pos = df.filter(pl.col("gi_class") == 1)
+    og_counts: dict[str, int] = {}
+    for col in ("og_a", "og_b"):
+        for og in df[col].unique().to_list():
+            if og is not None:
+                og_counts.setdefault(str(og), 0)
+        for og, cnt in pos.group_by(col).len().iter_rows():
+            if og is not None:
+                og_counts[str(og)] = og_counts.get(str(og), 0) + int(cnt)
+
+    rng = np.random.default_rng(seed)
+    ogs = sorted(og_counts)
+    tie = rng.random(len(ogs))
+    order = sorted(range(len(ogs)), key=lambda i: (-og_counts[ogs[i]], tie[i]))
+
+    fold_loads = [0] * k
+    fold_sizes = [0] * k
+    og_to_fold: dict[str, int] = {}
+    for idx in order:
+        og = ogs[idx]
+        best_f = min(range(k), key=lambda f: (fold_loads[f], fold_sizes[f]))
+        og_to_fold[og] = best_f
+        fold_loads[best_f] += og_counts[og]
+        fold_sizes[best_f] += 1
+
+    fa = pl.col("og_a").replace_strict(og_to_fold, default=-1)
+    fb = pl.col("og_b").replace_strict(og_to_fold, default=-1)
+    tagged = df.with_columns(fa.alias("_fa"), fb.alias("_fb"))
+    splits: list[tuple[pl.DataFrame, pl.DataFrame]] = []
+    for f in range(k):
+        tr = tagged.filter((pl.col("_fa") != f) & (pl.col("_fb") != f)).drop(["_fa", "_fb"])
+        va = tagged.filter((pl.col("_fa") == f) & (pl.col("_fb") == f)).drop(["_fa", "_fb"])
+        splits.append((tr, va))
+    return splits
 
 
 def load_split(split: str, species: str | None = None) -> pl.DataFrame:

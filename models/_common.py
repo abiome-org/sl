@@ -1,9 +1,10 @@
-"""Shared training-pool sampling and multi-track evaluation for SL models."""
+"""Shared full-data training utilities and multi-track evaluation for SL models."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -12,7 +13,6 @@ from typing import Any, NamedTuple
 import numpy as np
 import polars as pl
 
-from sl.ancestry import LOAO_FOLDS, combine_loao_folds, evaluate_loao_fold
 from sl.data import HEADLINE_SPECIES, load_split
 from sl.eval import (
     RESULT_SPLITS,
@@ -22,13 +22,51 @@ from sl.eval import (
     save_result,
 )
 
-ALL_TRACKS = ("main", "xspecies", "xmech", "xkingdom", "loao")
+ALL_TRACKS = ("main", "xspecies", "xmech")
 
 
 class CalibratedPrediction(NamedTuple):
     scores: np.ndarray
     raw: np.ndarray
     calibration_ids: np.ndarray
+
+
+def get_device(prefer_gpu: bool = True):
+    """Return the active torch.device (defaults to CUDA when available; override via SL_DEVICE)."""
+    import torch
+
+    override = os.environ.get("SL_DEVICE", "").strip()
+    if override:
+        return torch.device(override)
+    if prefer_gpu and torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
+
+def _species_shares(sp_pos_counts: dict[str, int]) -> dict[str, float]:
+    """Allocate species loss shares: equal weight across headline species, proportional to positive
+    count (capped at 12% total) for minor non-headline species so tiny species cannot explode weights."""
+    sps = sorted(sp_pos_counts)
+    hl_in = [s for s in sps if s in HEADLINE_SPECIES]
+    other_in = [s for s in sps if s not in HEADLINE_SPECIES]
+    if not sps:
+        return {}
+    if not hl_in or not other_in:
+        tot = sum(max(sp_pos_counts[s], 1) for s in sps)
+        if hl_in:
+            return {s: 1.0 / len(sps) for s in sps}
+        return {s: max(sp_pos_counts[s], 1) / tot for s in sps}
+
+    tot_pos = sum(max(sp_pos_counts[s], 1) for s in sps)
+    other_pos = sum(max(sp_pos_counts[s], 1) for s in other_in)
+    other_total_share = min(0.12, 2.0 * other_pos / max(tot_pos, 1))
+    hl_share = (1.0 - other_total_share) / len(hl_in)
+    shares: dict[str, float] = {}
+    for s in hl_in:
+        shares[s] = hl_share
+    for s in other_in:
+        shares[s] = other_total_share * (max(sp_pos_counts[s], 1) / max(other_pos, 1))
+    return shares
 
 
 def standardize_screen_epistasis(df: pl.DataFrame) -> np.ndarray:
@@ -46,81 +84,149 @@ def standardize_screen_epistasis(df: pl.DataFrame) -> np.ndarray:
     return out
 
 
-def sample_signed_training_pairs(
-    tr_df: pl.DataFrame,
-    max_pairs: int = 180_000,
-    neg_per_pos: float = 5.0,
-    pos_gi_share: float = 0.28,
-    seed: int = 42,
-) -> tuple[pl.DataFrame, np.ndarray, np.ndarray]:
-    """Balanced multi-species training pool keeping SL positives, positive buffering GIs, and neutral negatives.
+def compute_signed_weights(
+    df: pl.DataFrame,
+    *,
+    max_pos_mult: float = 30.0,
+    max_buf_mult: float = 15.0,
+) -> np.ndarray:
+    """Species- and class-balanced per-row weights over 100% of rows in `df` (mean weight = 1.0)."""
+    n = len(df)
+    if n == 0:
+        return np.zeros(0, dtype=np.float32)
+    sp_arr = df["species"].to_numpy()
+    y_arr = df["label"].to_numpy()
+    g_arr = df["gi_class"].to_numpy() if "gi_class" in df.columns else y_arr
 
-    Buffering pairs have a binary label of zero. The continuous target comes from
-    the original score after centering and scaling within each training screen.
-    """
-    rng = np.random.default_rng(seed)
-    epi_all = standardize_screen_epistasis(tr_df)
-    tr_with_e = tr_df.with_columns(pl.Series("_epi_z", epi_all))
+    present_sps = sorted({str(s) for s in df["species"].unique().to_list()})
+    sp_pos_counts = {sp: int(((sp_arr == sp) & (y_arr == 1)).sum()) for sp in present_sps}
+    shares = _species_shares(sp_pos_counts)
+    w = np.ones(n, dtype=np.float64)
 
-    sps = sorted(tr_df["species"].unique().to_list())
-    hl_in = [s for s in sps if s in HEADLINE_SPECIES]
-    n_hl = len(hl_in)
-    n_other = len(sps) - n_hl
-
-    parts: list[pl.DataFrame] = []
-    weights: list[np.ndarray] = []
-
-    for sp in sps:
-        sub = tr_with_e.filter(pl.col("species") == sp)
-        pos_df = sub.filter(pl.col("label") == 1)
-        if pos_df.height == 0:
+    for sp in present_sps:
+        m = sp_arr == sp
+        n_sp = int(m.sum())
+        if n_sp == 0:
             continue
-        pgi_df = sub.filter(pl.col("gi_class") == -1) if "gi_class" in sub.columns else sub.head(0)
-        neu_df = sub.filter((pl.col("label") == 0) & (pl.col("gi_class") == 0)) if "gi_class" in sub.columns else sub.filter(pl.col("label") == 0)
+        y_sp = y_arr[m]
+        g_sp = g_arr[m]
+        n_pos = int((y_sp == 1).sum())
+        n_buf = int((g_sp == -1).sum())
+        n_neu = int(((y_sp == 0) & (g_sp == 0)).sum())
 
-        # Allocate species budget cleanly (headline species share 88% when non-headline present)
-        if n_hl == 0 or n_other == 0:
-            sp_share = 1.0 / max(1, len(sps))
-        elif sp in HEADLINE_SPECIES:
-            sp_share = 0.88 / n_hl
-        else:
-            sp_share = 0.12 / n_other
-        sp_cap = max(2_000, round(max_pairs * sp_share))
+        pos_w = min(max_pos_mult, max(2.5, 0.5 * (n_neu + n_buf) / max(n_pos, 1))) if n_pos > 0 else 1.0
+        buf_w = min(max_buf_mult, pos_w, max(1.5, 0.25 * n_neu / max(n_buf, 1))) if n_buf > 0 else 1.0
+        w_sp = np.where(y_sp == 1, pos_w, np.where(g_sp == -1, buf_w, 1.0)).astype(np.float64)
+        w_sp *= (shares[sp] * n) / max(float(w_sp.sum()), 1e-8)
+        w[m] = w_sp
 
-        max_p = max(1, int(sp_cap / (1.0 + neg_per_pos)))
-        if pos_df.height > max_p:
-            # The cap applies within species. Source frequencies follow the observed positives.
-            p_idx = rng.choice(pos_df.height, size=max_p, replace=False)
-            pos_sel = pos_df[p_idx]
-        else:
-            pos_sel = pos_df
+    w /= max(float(w.mean()), 1e-8)
+    return w.astype(np.float32)
 
-        n_neg_tot = min(sp_cap - pos_sel.height, round(pos_sel.height * neg_per_pos))
-        n_pgi = min(pgi_df.height, round(n_neg_tot * pos_gi_share))
-        n_neu = min(neu_df.height, n_neg_tot - n_pgi)
 
-        sp_parts = [pos_sel]
-        if n_pgi > 0:
-            sp_parts.append(pgi_df[rng.choice(pgi_df.height, size=n_pgi, replace=False)])
-        if n_neu > 0:
-            sp_parts.append(neu_df[rng.choice(neu_df.height, size=n_neu, replace=False)])
-        sp_comb = pl.concat(sp_parts)
+def prepare_signed_training_data(tr_df: pl.DataFrame) -> tuple[pl.DataFrame, np.ndarray, np.ndarray]:
+    """Return full `tr_df` (zero rows dropped) with balanced weights and within-screen epistasis z-scores."""
+    epi = standardize_screen_epistasis(tr_df)
+    w = compute_signed_weights(tr_df)
+    return tr_df, w, epi
 
-        # Up-weight positives slightly and balance species total weight
-        y_sp = sp_comb["label"].to_numpy()
-        g_sp = sp_comb["gi_class"].to_numpy() if "gi_class" in sp_comb.columns else y_sp
-        w_sp = np.where(y_sp == 1, 2.5, np.where(g_sp == -1, 1.4, 1.0)).astype(np.float32)
-        w_sp *= float(sp_share * len(sps) / max(w_sp.mean(), 1e-6))
-        parts.append(sp_comb)
-        weights.append(w_sp)
 
-    comb = pl.concat(parts)
-    w_all = np.concatenate(weights).astype(np.float32)
-    perm = rng.permutation(len(comb))
-    comb = comb[perm]
-    w_all = w_all[perm]
-    epi_out = comb["_epi_z"].to_numpy().astype(np.float32)
-    return comb.drop("_epi_z"), w_all, epi_out
+class SignedPairEpochSampler:
+    """Zero-discard epoch sampler: keeps 100% of SL positives and buffering pairs every epoch and
+    cycles through 100% of neutral negatives across epochs without replacement."""
+
+    def __init__(
+        self,
+        tr_df: pl.DataFrame,
+        *,
+        neg_per_pos: float = 8.0,
+        seed: int = 42,
+        pos_weight: float = 2.5,
+        buf_weight: float = 1.4,
+    ) -> None:
+        self.n_total = len(tr_df)
+        self.neg_per_pos = float(neg_per_pos)
+        self.pos_weight = float(pos_weight)
+        self.buf_weight = float(buf_weight)
+        self.rng = np.random.default_rng(seed)
+
+        sp_arr = tr_df["species"].to_numpy()
+        y_arr = tr_df["label"].to_numpy()
+        g_arr = tr_df["gi_class"].to_numpy() if "gi_class" in tr_df.columns else y_arr
+
+        self.species: list[str] = []
+        self._pos: dict[str, np.ndarray] = {}
+        self._buf: dict[str, np.ndarray] = {}
+        self._neu: dict[str, np.ndarray] = {}
+        self._neu_perm: dict[str, np.ndarray] = {}
+        self._neu_cursor: dict[str, int] = {}
+
+        for sp in sorted({str(s) for s in tr_df["species"].unique().to_list()}):
+            m = sp_arr == sp
+            pos_i = np.flatnonzero(m & (y_arr == 1)).astype(np.int64)
+            buf_i = np.flatnonzero(m & (g_arr == -1)).astype(np.int64)
+            neu_i = np.flatnonzero(m & (y_arr == 0) & (g_arr == 0)).astype(np.int64)
+            if len(pos_i) == 0 and len(buf_i) == 0:
+                continue
+            self.species.append(sp)
+            self._pos[sp] = pos_i
+            self._buf[sp] = buf_i
+            self._neu[sp] = neu_i
+            self._neu_perm[sp] = self.rng.permutation(neu_i) if len(neu_i) > 0 else neu_i
+            self._neu_cursor[sp] = 0
+
+        self.shares = _species_shares({sp: len(self._pos[sp]) for sp in self.species})
+
+    def _draw_neutrals(self, sp: str, count: int) -> np.ndarray:
+        pool = self._neu[sp]
+        if count <= 0 or len(pool) == 0:
+            return np.empty(0, dtype=np.int64)
+        if count >= len(pool):
+            return self.rng.permutation(pool)
+        out: list[np.ndarray] = []
+        rem = count
+        while rem > 0:
+            perm = self._neu_perm[sp]
+            cur = self._neu_cursor[sp]
+            avail = len(perm) - cur
+            if avail == 0:
+                perm = self.rng.permutation(pool)
+                self._neu_perm[sp] = perm
+                cur = 0
+                avail = len(perm)
+            take = min(rem, avail)
+            out.append(perm[cur : cur + take])
+            self._neu_cursor[sp] = cur + take
+            rem -= take
+        return np.concatenate(out) if len(out) > 1 else out[0]
+
+    def sample_epoch(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return shuffled `(row_indices, sample_weights)` for one training epoch."""
+        idx_parts: list[np.ndarray] = []
+        w_parts: list[np.ndarray] = []
+
+        for sp in self.species:
+            pos_i = self._pos[sp]
+            buf_i = self._buf[sp]
+            target_neu = min(len(self._neu[sp]), max(1, round(max(len(pos_i), 1) * self.neg_per_pos)))
+            neu_i = self._draw_neutrals(sp, target_neu)
+
+            sp_idx = np.concatenate([pos_i, buf_i, neu_i])
+            sp_w = np.concatenate([
+                np.full(len(pos_i), self.pos_weight, dtype=np.float64),
+                np.full(len(buf_i), self.buf_weight, dtype=np.float64),
+                np.ones(len(neu_i), dtype=np.float64),
+            ])
+            sp_w *= self.shares[sp] / max(float(sp_w.sum()), 1e-8)
+            idx_parts.append(sp_idx)
+            w_parts.append(sp_w)
+
+        idx_all = np.concatenate(idx_parts)
+        w_all = np.concatenate(w_parts)
+        w_all *= len(idx_all) / max(float(w_all.sum()), 1e-8)
+
+        perm = self.rng.permutation(len(idx_all))
+        return idx_all[perm], w_all[perm].astype(np.float32)
 
 
 def fmt_track_line(tag: str, res: dict[str, Any]) -> str:
@@ -137,8 +243,6 @@ def reference_args(*, controls: bool = False):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--tracks", default=",".join(ALL_TRACKS))
     parser.add_argument("--split", choices=("val", "test"), default="val")
-    parser.add_argument("--match-principia", action="store_true",
-                        help="Restrict fitting to the same eligible training rows as Principia.")
     parser.add_argument("--save-preds-dir", type=Path)
     if not controls:
         parser.add_argument("--seeds", default="42,101")
@@ -158,40 +262,26 @@ def reference_args(*, controls: bool = False):
 
 def reference_folds(args, human_only=False):
     """Use held-out domains within validation, with empty calibration data during selection."""
-    if args.match_principia:
-        from principia.corpus import PureBioStore
-        from principia.eval import SLInputs
-        from principia.full import FULL_SIDECAR_DIR
-
-        store = PureBioStore.load(phys_dir=FULL_SIDECAR_DIR, sidecar_dir=FULL_SIDECAR_DIR / "evo")
-
     for track in args.tracks:
-        if human_only and track not in ("main", "loao"):
+        if human_only and track != "main":
             print(f"Skipping {track} for a human-only model.", flush=True)
             continue
-        if track == "loao":
-            folds = [(f"loao_{anc.lower()}", tr, va, te) for anc, tr, va, te in LOAO_FOLDS]
+        key = "human" if track == "main" and human_only else track
+        prefix = "" if track == "main" else f"{track}_"
+        tr_key, va_key, te_key = prefix + "train", prefix + "val", RESULT_SPLITS["test"][key]
+        train = load_split(tr_key)
+        if human_only:
+            train = train.filter(pl.col("species") == "human")
+        if args.split == "val":
+            target = RESULT_SPLITS["val"][key]
+            calibration = train.head(0)
         else:
-            key = "human" if track == "main" and human_only else track
-            prefix = "" if track == "main" else f"{track}_"
-            folds = [(key, prefix + "train", prefix + "val", RESULT_SPLITS["test"][key])]
-        for key, tr_key, va_key, te_key in folds:
-            if args.match_principia:
-                train = SLInputs.train_split(store, key).df
-            else:
-                train = load_split(tr_key)
-            if human_only:
-                train = train.filter(pl.col("species") == "human")
-            if args.split == "val":
-                target = f"{key}_target_val" if track == "loao" else RESULT_SPLITS["val"][key]
-                calibration = train.head(0)
-            else:
-                target = te_key
-                calibration = load_split(va_key, species="human" if human_only else None)
-            population = load_split(target)
-            if human_only and not (population["species"] == "human").all():
-                raise ValueError(f"{target} contains nonhuman rows that this model cannot score")
-            yield key, target, train, calibration, population
+            target = te_key
+            calibration = load_split(va_key, species="human" if human_only else None)
+        population = load_split(target)
+        if human_only and not (population["species"] == "human").all():
+            raise ValueError(f"{target} contains nonhuman rows that this model cannot score")
+        yield key, target, train, calibration, population
 
 
 def _ensemble_frame(rows: pl.Series, columns: dict[str, np.ndarray]) -> pl.DataFrame:
@@ -214,14 +304,24 @@ def run_standard_tracks(
 ) -> dict[str, dict[str, Any]]:
     """Fit each seed independently. Score the mean prediction per row, never the mean metric."""
     args = reference_args()
-    results, folds, records = {}, {}, {}
+    results, records = {}, {}
+    def _save_track(track: str, res: dict[str, Any]) -> None:
+        populations = {k: v for k, v in records.items() if k == track}
+        aggregations = {v["prediction_aggregation"] for v in populations.values()}
+        res["fit"] = {
+            "seeds": args.seeds, "prediction_aggregation": aggregations.pop() if len(aggregations) == 1 else "by_fold",
+            "population": populations,
+        }
+        save_result(name, res, family=family, year=year, paper=paper, notes=notes, track=track,
+                    uses_text_fm=uses_text_fm)
+
     for key, split, train, calibration, population in reference_folds(args, human_only):
         t0 = time.perf_counter()
         query = population.select("gene_a", "gene_b", "species", "context", "row_id")
         parts, raw_parts = {}, {}
         calibration_ids = None
         for seed in args.seeds:
-            pred = fit_predict_fn(train, calibration, query, key in ("xspecies", "xkingdom"), seed, key)
+            pred = fit_predict_fn(train, calibration, query, key == "xspecies", seed, key)
             field = f"pred_seed_{seed}"
             if isinstance(pred, CalibratedPrediction):
                 ids = np.asarray(pred.calibration_ids, dtype="<u8")
@@ -242,9 +342,7 @@ def run_standard_tracks(
             if raw_parts:
                 raw = _ensemble_frame(query["row_id"], raw_parts)
                 raw.write_parquet(args.save_preds_dir / f"{name}_{key}_{args.split}_raw_preds.parquet")
-        is_fold = key.startswith("loao_")
-        res = (evaluate_loao_fold(frame, split) if is_fold else
-               evaluate_df(population, frame, split_name=split))
+        res = evaluate_df(population, frame, split_name=split)
         records[key] = {
             "fit_rows": len(train), "rows": len(query), "calibration_pool_rows": len(calibration),
             "calibration_rows": len(calibration_ids) if calibration_ids is not None else 0,
@@ -253,22 +351,7 @@ def run_standard_tracks(
             "prediction_aggregation": "mean_calibrated_float64" if raw_parts else "mean_raw_float64",
             "fit_rows_sha256": hashlib.sha256(train["row_id"].to_numpy().astype("<u8").tobytes()).hexdigest(),
         }
-        if is_fold:
-            folds[key[-3:].upper()] = res
-        else:
-            results[key] = res
+        results[key] = res
+        _save_track(key, res)
         print(f"  {fmt_track_line(f'{name}:{key}', res)} ({time.perf_counter()-t0:.1f}s)", flush=True)
-    if folds:
-        results["loao"] = combine_loao_folds(folds)
-        print(fmt_track_line(f"{name}:loao", results["loao"]), flush=True)
-    for track, res in results.items():
-        populations = {k: v for k, v in records.items() if k == track or k.startswith(track + "_")}
-        aggregations = {v["prediction_aggregation"] for v in populations.values()}
-        res["fit"] = {
-            "seeds": args.seeds, "prediction_aggregation": aggregations.pop() if len(aggregations) == 1 else "by_fold",
-            "matched_principia": args.match_principia,
-            "population": populations,
-        }
-        save_result(name, res, family=family, year=year, paper=paper, notes=notes, track=track,
-                    uses_text_fm=uses_text_fm)
     return results

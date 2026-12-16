@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "slb"
 version = "1.0.0"
-description = "SLB synthetic lethality benchmark, Principia world models and ranking environments"
+description = "SLB synthetic lethality benchmark and ranking environments"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -20,13 +20,6 @@ dependencies = [
 
 [project.scripts]
 slb = "sl.cli:main"
-principia = "principia.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sl", "src/principia"]
-exclude = ["src/principia/_principia_kernel.so"]
-
-[tool.hatch.build.targets.wheel.hooks.custom]
-
-[tool.hatch.build.targets.sdist]
-exclude = ["src/principia/_principia_kernel.so", "rust/principia_kernel/target"]

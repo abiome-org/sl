@@ -22,13 +22,21 @@ MIN_NEG = 20
 MIN_PARA_POS_NONHUMAN = 10
 CAP_STUDY_SHARE = 0.35
 AXES = ("pathway", "polarity", "context", "paralog")
+HEADLINE_TRACKS = ("main", "human", "xspecies", "xmech")
 RESULT_SPLITS = {
-    "val": {"main": "val", "human": "human_val", "loao": "loao_target_val"},
-    "test": {"main": "test", "human": "human_test", "loao": "loao_3fold"},
+    "val": {
+        "main": "val",
+        "human": "human_val",
+        "xspecies": "xspecies_target_val",
+        "xmech": "xmech_target_val",
+    },
+    "test": {
+        "main": "test",
+        "human": "human_test",
+        "xspecies": "xspecies_test",
+        "xmech": "xmech_test",
+    },
 }
-for _track in ("xspecies", "xmech", "xkingdom"):
-    RESULT_SPLITS["val"][_track] = f"{_track}_target_val"
-    RESULT_SPLITS["test"][_track] = f"{_track}_test"
 
 
 def active_axes(block: dict[str, Any]) -> list[str]:
@@ -1151,41 +1159,17 @@ def compare(
     candidate: list[pl.DataFrame], reference: list[pl.DataFrame], *,
     split: str = "val", boot: int = 1000, seed: int = 0, distinct_groups: bool = False,
 ) -> dict[str, Any]:
-    """Compare fixed predictions using paired orthogroup draws, preserving missing axes and folds."""
-    from sl.ancestry import (
-        LOAO_ANCESTRIES,
-        aggregate_loao_bootstrap,
-        combine_loao_folds,
-        evaluate_loao_fold,
-    )
-
+    """Compare fixed predictions using paired orthogroup draws, preserving missing axes."""
     if boot < 1:
         raise ValueError("Paired inference needs at least one bootstrap draw")
+    if len(candidate) != 1 or len(reference) != 1:
+        raise ValueError("Provide one prediction file per model")
     options = {"boot": boot, "seed": seed, "return_bootstrap": True, "distinct_groups": distinct_groups}
-    if split in (RESULT_SPLITS["val"]["loao"], RESULT_SPLITS["test"]["loao"]):
-        if len(candidate) != len(reference) or len(candidate) != len(LOAO_ANCESTRIES):
-            raise ValueError("LOAO requires predictions for AFR, EAS and EUR, in that order, for both models")
-        suffix = "target_val" if split == RESULT_SPLITS["val"]["loao"] else "test"
-        folds = {a: f"loao_{a.lower()}_{suffix}" for a in LOAO_ANCESTRIES}
-        # Orthogroups shared between ancestries must keep the same draw multiplicity.
-        groups = np.unique(np.concatenate([load_split(name).select("og_a", "og_b").to_numpy().ravel()
-                                           for name in folds.values()]))
+    df = load_split(split)
 
-        def score(predictions):
-            parts = {a: evaluate_loao_fold(p, name, bootstrap_groups=groups, **options)
-                     for (a, name), p in zip(folds.items(), predictions, strict=True)}
-            result = combine_loao_folds(parts)
-            aggregate_loao_bootstrap(result, parts.values(), return_bootstrap=True)
-            return result, parts
-
-    else:
-        if len(candidate) != 1 or len(reference) != 1:
-            raise ValueError("Provide one prediction file per model")
-        df = load_split(split)
-
-        def score(predictions):
-            result = evaluate_df(df, predictions[0], split_name=split, **options)
-            return result, {split: result}
+    def score(predictions):
+        result = evaluate_df(df, predictions[0], split_name=split, **options)
+        return result, {split: result}
 
     left, parts = score(candidate)
     right, controls = score(reference)
@@ -1329,29 +1313,16 @@ def format_leaderboard(track: str = "main", *, split: str = "test") -> str:
     if not rows:
         return f"No results recorded yet for track `{track}`."
 
-    loao = track == "loao"
-    title = "LOAO SL-Score" if loao else "SL-Score"
-    axes = "Axes by fold" if loao else "Axes"
-    detail = "AFR / EAS / EUR" if loao else "Lift@1%"
     header = (
-        f"| # | Model | Family | Year | {title} | Pathway | Polarity | Context | Paralog | {axes} | TextFM | Raw AUROC | {detail} |\n"
+        "| # | Model | Family | Year | SL-Score | Pathway | Polarity | Context | Paralog | Axes | TextFM | Raw AUROC | Lift@1% |\n"
         "|---|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|"
     )
     lines = [header]
     for i, (r, hl) in enumerate(rows, 1):
-        if loao:
-            from sl.ancestry import LOAO_ANCESTRIES
-
-            folds = [r["ancestries"][a] for a in LOAO_ANCESTRIES]
-            support = " · ".join(_fmt_axes(fold) for fold in folds)
-            values = " / ".join(_fmt_num(fold["sl_score"]) for fold in folds)
-        else:
-            support = _fmt_axes(hl)
-            values = _fmt_num(hl.get("lift_1pct"), ".2f") + "x"
         lines.append(
             f"| {i} | `{r['name']}` | {r.get('family', '')} | {r.get('year', '')} "
             f"| **{_fmt_num(hl['sl_score'])}** | {_fmt_num(hl.get('pathway'))} | {_fmt_num(hl.get('polarity'))} "
             f"| {_fmt_num(hl.get('context'))} | {_fmt_num(hl.get('paralog'))} "
-            f"| {support} | {_fmt_textfm(r)} | {_fmt_num(hl.get('auroc'))} | {values} |"
+            f"| {_fmt_axes(hl)} | {_fmt_textfm(r)} | {_fmt_num(hl.get('auroc'))} | {_fmt_num(hl.get('lift_1pct'), '.2f')}x |"
         )
     return "\n".join(lines)

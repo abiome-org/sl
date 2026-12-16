@@ -10,7 +10,6 @@ import time
 import numpy as np
 import polars as pl
 
-from sl.ancestry import build_loao_splits
 from sl.data import (
     DATA_DIR,
     SLB_DIR,
@@ -21,6 +20,7 @@ from sl.data import (
 )
 from sl.env import ActiveDiscoveryEnv, LatentEpistasisEnv
 from sl.eval import (
+    HEADLINE_TRACKS,
     RESULT_SPLITS,
     _fmt_num,
     compare,
@@ -76,7 +76,7 @@ def _audit() -> None:
         print(f"| {r['species']} | `{r['source']}` | {r['mechanism']} | Buf {r['buf']:,} |")
 
     print("\n== Active axes per track (saved results; n/a = file saved before v1.1) ==")
-    for trk in ("main", "human", "xspecies", "xmech", "xkingdom", "loao"):
+    for trk in HEADLINE_TRACKS:
         rows = leaderboard_rows(trk, split="test")
         if not rows:
             continue
@@ -155,12 +155,12 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="slb", description="Synthetic Lethality Benchmark & RL Environments")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pb = sub.add_parser("build", help="Build orthogroup-disjoint main, cross-species, cross-mechanism, cross-kingdom, and LOAO splits")
+    pb = sub.add_parser("build", help="Build orthogroup-disjoint main, cross-species, and cross-mechanism splits")
     pb.add_argument("--force", action="store_true")
 
     pe = sub.add_parser("eval", help="Evaluate a predictions parquet")
     pe.add_argument("preds", help="Parquet with columns row_id, pred (higher = more lethal)")
-    tracks = {s: t for per_split in RESULT_SPLITS.values() for t, s in per_split.items() if t != "loao"}
+    tracks = {s: t for per_split in RESULT_SPLITS.values() for t, s in per_split.items()}
     pe.add_argument("--split", default="val", choices=tracks)
     pe.add_argument("--name", help="Save a named result in results/val/ for validation or results/ for test")
     pe.add_argument("--family", default="literature")
@@ -170,8 +170,8 @@ def main() -> None:
     pe.add_argument("--boot", type=int, default=0)
 
     pc = sub.add_parser("compare", help="Paired differences for two fixed prediction sets")
-    pc.add_argument("--candidate", required=True, nargs="+", help="Candidate Parquet, or AFR EAS EUR for LOAO")
-    pc.add_argument("--reference", required=True, nargs="+", help="Reference Parquet, or AFR EAS EUR for LOAO")
+    pc.add_argument("--candidate", required=True, nargs="+", help="Candidate Parquet")
+    pc.add_argument("--reference", required=True, nargs="+", help="Reference Parquet")
     pc.add_argument("--split", default="val", choices=[s for group in RESULT_SPLITS.values() for s in group.values()])
     pc.add_argument("--boot", type=int, default=1000)
     pc.add_argument("--distinct-groups", action="store_true",
@@ -182,7 +182,7 @@ def main() -> None:
     plb.add_argument(
         "--track",
         default="main",
-        choices=["main", "human", "xspecies", "xmech", "xkingdom", "loao"],
+        choices=list(HEADLINE_TRACKS),
     )
 
     sub.add_parser("audit", help="Read-only check of buffering ratios, active axes, and orthogroup split boundaries")
@@ -193,7 +193,6 @@ def main() -> None:
     if args.cmd == "build":
         t0 = time.perf_counter()
         counts = build_benchmark(force=args.force)
-        counts.update(build_loao_splits(force=args.force))
         dt = time.perf_counter() - t0
         print(f"Built benchmark splits in {dt:.1f}s:")
         for k, v in counts.items():
