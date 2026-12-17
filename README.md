@@ -4,9 +4,9 @@ Models, evaluation benchmarks, and RL environments for synthetic lethality (SL) 
 
 This repository contains:
 - Models [models/](models/) - Reference models
-- Principia ([models/principia.py](models/principia.py)) — a continuous cell-state perturbation world model for compositional epistasis prediction.
-- **SLB** ([src/sl/](src/sl/)) — a CV3 multi-species, cross-species, and leave-one-ancestry-out benchmark.
-- **RL environments** ([src/sl/env.py](src/sl/env.py)) — `LatentEpistasisEnv` for verifiable-reward ranking RL and `ActiveDiscoveryEnv` for budgeted sequential discovery.
+- Principia [WIP, NO RELEASED WEIGHTS] ([models/principia.py](models/principia.py)) — a continuous cell-state perturbation world model for compositional epistasis prediction.
+- SL Bench ([src/sl/](src/sl/)) — a CV3 multi-species, cross-species, and leave-one-ancestry-out benchmark.
+- RL environments [TO BE REPLACED !] ([src/sl/env.py](src/sl/env.py)) — `LatentEpistasisEnv` for verifiable-reward ranking RL and `ActiveDiscoveryEnv` for budgeted sequential discovery.
 
 ## Principia
 
