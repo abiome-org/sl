@@ -3,13 +3,14 @@
 Models, evaluation benchmarks, and RL environments for mechanistic synthetic lethality (SL) prediction across unseen cross-species orthogroups and perturbation mechanisms.
 
 The repository includes the following components.
+- **Principia** ([src/principia/](src/principia/), [models/principia/](models/principia/)) — bidirectional looped encoder with Distributional `J-FFN`, relational equality-biased attention (`same_gene`, `same_background`), monomodal EMA-JEPA + `SIGReg` pretraining, `Cycle OE` + cumulative-link post-training, and Deep Optimal Stopping (DOS).
 - **Models & baselines** ([models/](models/)) — `CliffSL` (zero-shot physical capacity-cliff model), `13` supervised literature reference implementations (`15` scored configurations), plus `5` shortcut and prior controls.
 - **SLB** ([src/sl/](src/sl/)) — an orthogroup-disjoint, 3-class signed-epistasis (`gi_class ∈ {-1, 0, 1}`) benchmark with a single four-capability headline scalar (`SL-Score`) and four headline tracks (`main`, `human`, `xspecies`, `xmech`).
 - **RL environments** ([src/sl/env.py](src/sl/env.py)) — `LatentEpistasisEnv` for polarity-aware verifiable-reward ranking RL and `ActiveDiscoveryEnv` for budgeted sequential discovery.
 
 ## Benchmark (SLB)
 
-Genes across all seven species (`human`, *S. cerevisiae*, *S. pombe*, *B. subtilis*, *C. elegans*, *D. melanogaster*, *M. musculus*) are clustered into unified cross-species orthogroups (`OrthoDB` + paralog + `DIAMOND` + inter-species ortholog connected components) and split `50 / 16 / 34` into `train / val / test` so neither gene's orthogroup in a test pair appears in training in *any* species (`2,546,149` train / `204,420` val / `1,207,785` test pairs; `15,687` test SL positives and `4,594` test positive-buffering `gi_class == -1` pairs).
+Genes across all seven species (`human`, *S. cerevisiae*, *S. pombe*, *B. subtilis*, *C. elegans*, *D. melanogaster*, *M. musculus*) are clustered into unified cross-species orthogroups (`OrthoDB` + paralog + `DIAMOND` + inter-species ortholog connected components) and split `50 / 16 / 34` into `train / val / test` so neither gene's orthogroup in a test pair appears in training in *any* species (`2,583,080` train / `210,090` val / `1,231,298` test pairs; `16,766` test SL positives and `5,024` test positive-buffering `gi_class == -1` pairs).
 
 ### Headline Scalar (`SL-Score`, chance = `0.500`)
 
@@ -21,13 +22,11 @@ Genes across all seven species (`human`, *S. cerevisiae*, *S. pombe*, *B. subtil
 4. **Paralog (`Para`)** uses matched AUROC on expressed paralog pairs. Each pair belongs to one orthogroup. A lethal pair and its matched neutral comparison can belong to different orthogroups. The score can reward differences between families.
 
 ### Generalization Tracks
-- **Main (`main`) & Human (`human`):** Unified 3-species headline (`human`, `scer`, `spom`, equal weight) plus the human slice (`249,495` test pairs, `2,969` SL positives, `2,136` positive-buffering pairs).
-- **Cross-Species (`xspecies`):** Uses nonhuman training pairs (`2,009,528` rows before eligibility filtering) and evaluates human pairs in held-out orthogroups (`249,495` test rows). The split constrains SLB training labels while allowing unlabeled human molecular data during pretraining and target validation during model selection.
-- **Cross-Mechanism (`xmech`):** Trained strictly on KO/deletion mechanisms (`2,442,408` pairs: `CRISPR-KO`, `CRISPR-Cas12a`, `SGA`, `E-MAP`), tested on held-out knockdown orthogroups (`53,511` pairs across `CRISPRi`, `RNAi`, and `RNAi x mutant`).
+- **Main (`main`) & Human (`human`):** Unified 3-species headline (`human`, `scer`, `spom`, equal weight) plus the human slice (`273,008` test pairs, `4,048` SL positives, `2,566` positive-buffering pairs; `38,105` val pairs).
+- **Cross-Species (`xspecies`):** Uses nonhuman training pairs (`2,009,528` rows) and evaluates human pairs in held-out orthogroups (`273,008` test rows; `38,105` val rows). The split constrains SLB training labels while allowing unlabeled human molecular data during pretraining and target validation during model selection.
+- **Cross-Mechanism (`xmech`):** Trained strictly on KO/deletion mechanisms (`2,478,963` pairs: `CRISPR-KO`, `CRISPR-Cas12a`, `SGA`, `E-MAP`), tested on held-out knockdown orthogroups (`53,700` test pairs / `9,372` val pairs across `CRISPRi`, `RNAi`, and `RNAi x mutant`).
 
-SLB 1.1 derives buffering cutoffs from whole screens before splitting. Principia recomputes support within the eligible training track and drops disagreements without adding pairs or relabeling missing evidence as neutral. The original row inclusion rule can still depend on whole-screen statistics. Validation and test labels stay fixed.
-
-Published orthogroups use the benchmark identifiers. Some identifiers are aliases for genes assigned to a different split. Principia merges explicit `alias_of` identities before constructing the corpus, keeps the most restrictive split across their assignments and excludes held-out identities from both pretraining and SLB rewards. It preserves the benchmark row IDs and scoring groups.
+SLB 1.1 derives buffering cutoffs from whole screens before splitting; validation and test labels stay fixed. `orthogroup_kfold_splits` in `src/sl/data.py` provides orthogroup-disjoint K-fold CV over any training split for out-of-fold calibration and model selection.
 
 The standard bootstrap multiplies orthogroup multiplicities for each endpoint, including twice for two genes in one family. As a sensitivity analysis, `evaluate_df(..., distinct_groups=True)` counts each group once within a pair or a four-gene swap. In a matched AUROC comparison a group shared by the positive and negative pairs still contributes to both weights. Check the number of defined draws for each capability.
 
@@ -35,7 +34,7 @@ The separate `paralog_sensitivity` record restricts matched lethal and neutral p
 
 ## Leaderboards
 
-These tables use saved test results. For model selection, use `slb leaderboard --track main --split val` or replace `main` with another track. Validation entries live in `results/val/`. The Human leaderboard includes the human subset of each Main submission. A model trained only on human labels can also submit a separate Human entry.
+These tables use saved test results (`results/`). For model selection, use `slb leaderboard --track main --split val` (or `human`, `xspecies`, `xmech`); validation entries live in `results/val/` (where `cliff_sl` is currently scored during development before final test evaluation). The Human leaderboard includes the human subset of each Main submission. A model trained only on human labels can also submit a separate Human entry.
 
 ### Main Benchmark (Unified 3-Species Headline)
 
@@ -162,6 +161,14 @@ pip install -e .
 slb leaderboard --track main
 slb leaderboard --track human --split val
 slb env-check
+
+# Score CliffSL (zero SL labels) or Principia v1 on validation tracks
+python models/cliff_sl/train.py --split val --tracks main,xspecies,xmech --seeds 42,101
+python models/principia/train.py --split val --tracks main,xspecies,xmech --seeds 42,101
+
+# Run compact Principia architecture sweeps on --split val and print comparison table
+python -m principia.sweep --name v1_jffn_k8 --tracks main,xspecies,xmech --d-model 384 --n-heads 6 --max-passes 8 --pretrain-steps 1000 --ft-steps 1000 --calibrate-dos
+python -m principia.sweep --compare
 ```
 
 The shared reference runner defaults to validation. For example, run `python models/slxgo/train.py --tracks main,xspecies,xmech --seeds 42,101 --save-preds-dir predictions` to fit and score the mean prediction across seeds. Each OOD validation track scores its target population. Validation fitting receives no calibration rows. For human-only models, `main` produces a human entry. Set `SLB_RESULTS_DIR` to keep a separate leaderboard, for example `$UR_ARTIFACTS/results` inside an experiment. CellGemma's zero-SL mode reports partial coverage separately and registers only complete populations.
@@ -179,12 +186,21 @@ src/sl/
   data.py              # Cross-species orthogroup-disjoint split builder (main/xspecies/xmech) & K-fold CV
   eval.py              # 4-capability SL-Score (Pathway/Polarity/Context/Paralog), 4-cycle swap & bootstrap CIs
   features.py          # Multi-omics, embedding, and perturbation feature loaders
+  ingest_extra.py      # Optional ingestion for additional human screens under data/screens_extra/
   env.py               # Polarity-aware LatentEpistasisEnv and ActiveDiscoveryEnv
   cli.py               # `slb` command-line tool
+src/principia/
+  corpus.py            # 7-species monomodal corpus index & A<->B-symmetric cliff-stratified 281-token sampler
+  model.py             # Bidirectional looped encoder (Prelude, 2-layer Core w/ RelAttn & J-FFN, Coda, DOS)
+  losses.py            # EMA-JEPA NLL, Semigroup-JEPA, SIGReg, Cumulative-Link, Cycle OE, Polarity, Context-Switch
+  pretrain.py          # Stage 1 monomodal EMA-JEPA + SIGReg trainer
+  finetune.py          # Stage 2 SLB trainer, OOF backward-induction DOS calibration, batched inference
+  sweep.py             # Compact --split val comparative architecture sweep harness & table printer
 models/
   _common.py           # Full-data training utilities, epoch sampler, GPU device helper & multi-track harness
   controls.py          # random, single_fitness_only, min_expr_pan, marginal_ridge, bio_prior
   cliff_sl/            # model.py + train.py — CliffSL: zero-shot asymmetric viability-cliff & capacity-margin model
+  principia/           # train.py — Principia v1 multi-track SLB entrypoint
   arc_virtual_cell/    # model.py + train.py — State SE-600M + Stack Large (graph-free)
   cellgemma/           # model.py + train.py — CellGemma-E4B frontier virtual-cell reference (out-of-protocol)
   cilantro_sl/         # model.py + train.py — CILANTRO-SL: viability FiLM pretraining + conformal calibration
