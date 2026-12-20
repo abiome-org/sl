@@ -50,10 +50,10 @@ def pretrain_stage1(
         student._run_one_pass = torch.compile(student._run_one_pass, dynamic=True)
         teacher._run_one_pass = torch.compile(teacher._run_one_pass, dynamic=True)
 
-    # AdamW with no weight decay on norms/biases/thresholds
+    # AdamW with no weight decay on norms/biases/embeddings; exclude Stage-2-only readout/DOS heads
     decay_p, nodecay_p = [], []
     for name, p in student.named_parameters():
-        if not p.requires_grad:
+        if not p.requires_grad or name.startswith(("read_head.", "dos_head.", "phys_log_w", "native_phys_log_w", "orth_phys_logit", "tau_")):
             continue
         if p.ndim < 2 or "norm" in name or "bias" in name or "emb" in name:
             nodecay_p.append(p)
@@ -124,7 +124,7 @@ def pretrain_stage1(
                     f"  [S1 {step + 1:5d}/{steps}] loss={avg['loss']:.4f} "
                     f"jepa={avg['jepa']:.4f} semi={avg['semi']:.4f} "
                     f"sc={avg['scalar']:.4f} (k1={avg.get('scalar_k1', 0):.3f}->k{cfg.max_passes}={avg.get('scalar_kmax', 0):.3f}) "
-                    f"sig={avg['sigreg']:.4f} ({avg['ms_per_step']:.0f}ms/st)",
+                    f"edge={avg.get('edge', 0):.4f} coda={avg.get('coda', 0):.4f} sig={avg['sigreg']:.4f} ({avg['ms_per_step']:.0f}ms/st)",
                     flush=True,
                 )
                 acc, acc_n = {}, 0
@@ -141,12 +141,13 @@ def pretrain_stage1(
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--steps", type=int, default=5000)
+    p.add_argument("--steps", type=int, default=4000)
     p.add_argument("--batch-size", type=int, default=64)
-    p.add_argument("--d-model", type=int, default=640)
-    p.add_argument("--n-heads", type=int, default=10)
-    p.add_argument("--max-passes", type=int, default=8)
+    p.add_argument("--d-model", type=int, default=512)
+    p.add_argument("--n-heads", type=int, default=8)
+    p.add_argument("--max-passes", type=int, default=4)
     p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--dropout", type=float, default=0.15)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--no-jffn", action="store_true")
     p.add_argument("--stochastic-jffn", action="store_true")
@@ -166,6 +167,7 @@ def main() -> None:
         stochastic_jffn=args.stochastic_jffn,
         use_attnres=not args.no_attnres,
         rld_clip=args.rld_clip,
+        dropout=args.dropout,
     )
     corpus = MonomodalCorpus()
     pretrain_stage1(

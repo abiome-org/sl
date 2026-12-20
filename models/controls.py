@@ -200,7 +200,9 @@ def run_controls() -> None:
         rng = np.random.default_rng([ord(c) for c in key])
         scores = {
             "random": rng.standard_normal(len(te)),
-            "single_fitness_only": -sum(te[k].fill_null(0.0).fill_nan(0.0).to_numpy() for k in ("fit_a", "fit_b")),
+            "single_fitness_only": -sum(
+                te[k].fill_null(0.0).fill_nan(0.0).to_numpy().astype(np.float64) for k in ("fit_a", "fit_b")
+            ),
             "min_expr_pan": _score_min_expr_pan(te, ex_g, ex_mean),
             "marginal_ridge": _score_marginal_ridge(tr, te, cache, ex_g, ex_mean),
             "bio_prior": _score_bio_prior_df(te, cache),

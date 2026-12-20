@@ -9,7 +9,7 @@ import numpy as np
 import polars as pl
 from scipy import sparse
 
-from sl.data import DATA_DIR, ensure_data_links, load_families
+from sl.data import DATA_DIR, ensure_data_links, human_cell_alias_map, load_families
 
 # Curated map of clean precomputed gene embeddings on disk -> (filename, vector_col)
 EMBEDDING_REGISTRY: dict[str, tuple[str, str]] = {
@@ -479,26 +479,7 @@ def load_human_cell_context(train_genes: set[str] | None = None) -> HumanCellCon
     x0_ids = [str(x) for x in z["ids"]]
     n_x0 = len(x0_ids)
     id_to_row = {mid: i + 1 for i, mid in enumerate(x0_ids)}
-    alias_to_row: dict[str, int] = dict(id_to_row)
-
-    for vname in ("depmap_26q1", "demeter2", "projectscore"):
-        op = DATA_DIR / "outcomes" / vname / "obs.parquet"
-        if not op.exists():
-            continue
-        od = pl.read_parquet(op)
-        for r in od.iter_rows(named=True):
-            mid = str(r.get("ModelID") or "").strip()
-            ri = id_to_row.get(mid)
-            if ri is None:
-                continue
-            for col in ("CellLineName", "StrippedCellLineName", "cell"):
-                v = r.get(col)
-                if v:
-                    k = re.sub(r"[^A-Z0-9]", "", str(v).upper())
-                    if k:
-                        alias_to_row.setdefault(k, ri)
-                        if k.startswith("NCI") and len(k) > 4:
-                            alias_to_row.setdefault(k[3:], ri)
+    alias_to_row = human_cell_alias_map(id_to_row)
 
     ex_genes = [str(g) for g in z["expression_genes"]]
     ex_g2i = {g: i for i, g in enumerate(ex_genes)}

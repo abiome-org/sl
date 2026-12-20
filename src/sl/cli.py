@@ -150,6 +150,24 @@ def _audit() -> None:
             ).n_unique()
             print(f"| {label} | {sub.height:,} | {n_genes_test:,} |")
 
+    pe_path = DATA_DIR / "features" / "paralog_ensembl.parquet"
+    if pe_path.exists():
+        fam_h = fam.filter(pl.col("species") == "human").select(["species", "gene", "split"])
+        pe_edges = (
+            pl.read_parquet(pe_path, columns=["species", "gene_a", "gene_b", "identity_a", "identity_b"])
+            .filter(pl.col("species") == "human")
+            .join(fam_h.rename({"gene": "gene_a", "split": "split_a"}), on=["species", "gene_a"], how="inner")
+            .join(fam_h.rename({"gene": "gene_b", "split": "split_b"}), on=["species", "gene_b"], how="inner")
+            .with_columns(pl.min_horizontal("identity_a", "identity_b").alias("min_id"))
+        )
+        pe_cross = pe_edges.filter(
+            (pl.col("split_a") != pl.col("split_b"))
+            & pl.col("split_a").is_in(["train", "test"])
+            & pl.col("split_b").is_in(["train", "test"])
+            & (pl.col("min_id") >= 0.30)
+        )
+        print(f"\n== paralog_ensembl human edges (min_id >= 0.30) between train and test: {pe_cross.height:,} ==")
+
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="slb", description="Synthetic Lethality Benchmark & RL Environments")

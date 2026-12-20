@@ -16,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("SLB_DATA_DIR", REPO_ROOT / "data")).expanduser().resolve()
 SLB_DIR = Path(os.environ.get("SLB_OUT_DIR", DATA_DIR / "slb")).expanduser().resolve()
 
-SLB_VERSION = "1.1"
+SLB_VERSION = "1.2"
 
 HEADLINE_SPECIES = ("human", "scer", "spom")
 ALL_SPECIES = ("human", "scer", "spom", "bsub", "cele", "dmel", "mmus")
@@ -35,14 +35,18 @@ def ensure_data_links() -> None:
 
 
 def _orthogroup_split(og_id: str, is_giant: bool) -> str:
-    """Deterministic 50 / 16 / 34 orthogroup split (giant superfamilies >150 genes pinned to train)."""
+    """Deterministic 38 / 26 / 36 orthogroup split (giant superfamilies >150 genes pinned to train).
+
+    Double-endpoint pair retention scales quadratically (`f^2`), so allocating 26% of orthogroups
+    to validation keeps validation tracks statistically powered alongside test (36%).
+    """
     if is_giant:
         return "train"
     digest = hashlib.blake2b(f"slb_og|{og_id}".encode(), digest_size=8).hexdigest()
     bucket = int(digest, 16) % 100
-    if bucket < 50:
+    if bucket < 38:
         return "train"
-    if bucket < 66:
+    if bucket < 64:
         return "val"
     return "test"
 
@@ -137,6 +141,42 @@ def _build_orthogroups(
                 for x in grp[1:]:
                     union(first, x)
 
+    # 4. Within-species DIAMOND paralogs (full-domain alignment avoids short-domain hairballs)
+    pd_path = DATA_DIR / "features" / "paralog_diamond.parquet"
+    if pd_path.exists():
+        pd_df = (
+            pl.scan_parquet(pd_path)
+            .filter(
+                pl.col("species").is_in(ALL_SPECIES)
+                & (
+                    (
+                        (pl.min_horizontal("cov_a", "cov_b") >= 0.50)
+                        & ((pl.col("ident_global") >= 0.30) | (pl.col("pident") >= 0.50))
+                    )
+                    | (pl.col("ident_global") >= 0.50)
+                )
+            )
+            .select(["species", "gene_a", "gene_b"])
+            .collect()
+        )
+        for sp, ga, gb in pd_df.iter_rows():
+            union((sp, ga), (sp, gb))
+
+    # 5. Within-species Ensembl paralogs (>=30% reciprocal sequence identity)
+    pe_path = DATA_DIR / "features" / "paralog_ensembl.parquet"
+    if pe_path.exists():
+        pe_df = (
+            pl.scan_parquet(pe_path)
+            .filter(
+                pl.col("species").is_in(ALL_SPECIES)
+                & (pl.min_horizontal("identity_a", "identity_b") >= 0.30)
+            )
+            .select(["species", "gene_a", "gene_b"])
+            .collect()
+        )
+        for sp, ga, gb in pe_df.iter_rows():
+            union((sp, ga), (sp, gb))
+
     comps: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
     for n in nodes:
         comps[find(n)].append(n)
@@ -199,40 +239,72 @@ def _build_single_fitness() -> pl.DataFrame:
     return pl.concat(rows).with_columns(pl.col("fitness").cast(pl.Float32))
 
 
-def _compute_human_expr_min(df: pl.DataFrame) -> np.ndarray:
-    """Compute min(expr_A(c), expr_B(c)) from x0_human.npz for human rows (NaN elsewhere)."""
-    out = np.full(len(df), np.nan, dtype=np.float32)
-    x0_path = DATA_DIR / "x0_human.npz"
-    if not x0_path.exists():
-        return out
+def human_cell_alias_map(id_to_idx: dict[str, int]) -> dict[str, int]:
+    """Map DepMap ModelIDs, cell-line names, and CMP synonyms onto `id_to_idx` indices."""
+    alias_to_idx: dict[str, int] = dict(id_to_idx)
 
-    h_mask = (df["species"] == "human").to_numpy()
-    if not h_mask.any():
-        return out
+    def _add(name: object, idx: int, *, min_len: int = 1) -> None:
+        if not name:
+            return
+        k = re.sub(r"[^A-Z0-9]", "", str(name).upper())
+        if len(k) < min_len:
+            return
+        alias_to_idx.setdefault(k, idx)
+        if k.startswith("NCI") and len(k) > 4:
+            alias_to_idx.setdefault(k[3:], idx)
 
-    x0 = np.load(x0_path, allow_pickle=True)
-    x0_ids = {str(x): i for i, x in enumerate(x0["ids"])}
-    ex_g = {str(g): i for i, g in enumerate(x0["expression_genes"])}
-    ex_v = np.asarray(x0["expression_values"], dtype=np.float32)
-    ex_pan = np.nanmean(ex_v, axis=0).astype(np.float32)
-
-    alias_to_row: dict[str, int] = dict(x0_ids)
-    dep_obs_p = DATA_DIR / "outcomes" / "depmap_26q1" / "obs.parquet"
-    if dep_obs_p.exists():
-        dep_obs = pl.read_parquet(dep_obs_p)
-        for r in dep_obs.iter_rows(named=True):
-            mid = str(r.get("ModelID") or "").strip()
-            ri = x0_ids.get(mid)
+    for vname in ("depmap_26q1", "demeter2", "projectscore"):
+        op = DATA_DIR / "outcomes" / vname / "obs.parquet"
+        if not op.exists():
+            continue
+        for r in pl.read_parquet(op).iter_rows(named=True):
+            ri = id_to_idx.get(str(r.get("ModelID") or "").strip())
             if ri is None:
                 continue
             for col in ("CellLineName", "StrippedCellLineName", "cell"):
-                v = r.get(col)
-                if v:
-                    k = re.sub(r"[^A-Z0-9]", "", str(v).upper())
-                    if k:
-                        alias_to_row.setdefault(k, ri)
-                        if k.startswith("NCI") and len(k) > 4:
-                            alias_to_row.setdefault(k[3:], ri)
+                _add(r.get(col), ri)
+
+    cmp_p = DATA_DIR / "omics_human" / "CMP_model_list.csv"
+    if cmp_p.exists():
+        cmp = pl.read_csv(cmp_p, ignore_errors=True)
+        for r in cmp.iter_rows(named=True):
+            ri = id_to_idx.get(str(r.get("BROAD_ID") or "").strip())
+            if ri is None:
+                continue
+            _add(r.get("model_name"), ri)
+            for syn in str(r.get("synonyms") or "").split(";"):
+                _add(syn, ri, min_len=3)
+
+    return alias_to_idx
+
+
+def _resolve_human_context_indices(ctxs: list[str], alias_to_idx: dict[str, int]) -> np.ndarray:
+    ctx_cache: dict[str, int] = {}
+    for c in set(ctxs):
+        ci = -1
+        if "|ACH-" in c:
+            ci = alias_to_idx.get(c.split("|")[1].strip(), -1)
+        if ci < 0:
+            k = re.sub(r"[^A-Z0-9]", "", c.split("|")[0].upper())
+            ci = alias_to_idx.get(k, -1)
+            if ci < 0 and k.startswith("NCI") and len(k) > 4:
+                ci = alias_to_idx.get(k[3:], -1)
+        ctx_cache[c] = ci
+    return np.array([ctx_cache[c] for c in ctxs], dtype=np.int32)
+
+
+def _compute_human_cell_covariates(
+    df: pl.DataFrame,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute cell-line-specific `(expr_min, fit_a, fit_b)` for human rows with pan-cancer fallback."""
+    n = len(df)
+    expr_min = np.full(n, np.nan, dtype=np.float32)
+    fit_a = df["fit_a"].to_numpy().astype(np.float32).copy()
+    fit_b = df["fit_b"].to_numpy().astype(np.float32).copy()
+
+    h_mask = (df["species"] == "human").to_numpy()
+    if not h_mask.any():
+        return expr_min, fit_a, fit_b
 
     h_idx = np.flatnonzero(h_mask)
     h_sub = df.filter(pl.col("species") == "human")
@@ -240,39 +312,65 @@ def _compute_human_expr_min(df: pl.DataFrame) -> np.ndarray:
     ga = h_sub["gene_a"].to_list()
     gb = h_sub["gene_b"].to_list()
 
-    ctx_cache: dict[str, int] = {}
-    for c in set(ctxs):
-        ci = -1
-        if "|ACH-" in c:
-            ci = alias_to_row.get(c.split("|")[1].strip(), -1)
-        if ci < 0:
-            k = re.sub(r"[^A-Z0-9]", "", c.split("|")[0].upper())
-            ci = alias_to_row.get(k, -1)
-            if ci < 0 and k.startswith("NCI") and len(k) > 4:
-                ci = alias_to_row.get(k[3:], -1)
-        ctx_cache[c] = ci
+    x0_path = DATA_DIR / "x0_human.npz"
+    if x0_path.exists():
+        x0 = np.load(x0_path, allow_pickle=True)
+        x0_ids = {str(x): i for i, x in enumerate(x0["ids"])}
+        ex_g = {str(g): i for i, g in enumerate(x0["expression_genes"])}
+        ex_v = np.asarray(x0["expression_values"], dtype=np.float32)
+        ex_pan = np.nanmean(ex_v, axis=0).astype(np.float32)
+        c_rows = _resolve_human_context_indices(ctxs, human_cell_alias_map(x0_ids))
+        ia = np.array([ex_g.get(g, -1) for g in ga], dtype=np.int32)
+        ib = np.array([ex_g.get(g, -1) for g in gb], dtype=np.int32)
+        valid = (ia >= 0) & (ib >= 0)
+        if valid.any():
+            vi = np.flatnonzero(valid)
+            va = ex_pan[ia[vi]].copy()
+            vb = ex_pan[ib[vi]].copy()
+            has_c = c_rows[vi] >= 0
+            if has_c.any():
+                hi = np.flatnonzero(has_c)
+                cr = c_rows[vi[hi]]
+                ea_c = ex_v[cr, ia[vi[hi]]]
+                eb_c = ex_v[cr, ib[vi[hi]]]
+                ok_a = np.isfinite(ea_c)
+                ok_b = np.isfinite(eb_c)
+                va[hi[ok_a]] = ea_c[ok_a]
+                vb[hi[ok_b]] = eb_c[ok_b]
+            expr_min[h_idx[vi]] = np.minimum(va, vb)
 
-    ia = np.array([ex_g.get(g, -1) for g in ga], dtype=np.int32)
-    ib = np.array([ex_g.get(g, -1) for g in gb], dtype=np.int32)
-    c_rows = np.array([ctx_cache[c] for c in ctxs], dtype=np.int32)
-
-    valid = (ia >= 0) & (ib >= 0)
-    if valid.any():
-        vi = np.flatnonzero(valid)
-        va = ex_pan[ia[vi]].copy()
-        vb = ex_pan[ib[vi]].copy()
-        has_c = c_rows[vi] >= 0
+    dm_dir = DATA_DIR / "outcomes" / "depmap_26q1"
+    if not dm_dir.exists():
+        dm_dir = DATA_DIR / "outcomes" / "depmap_24q4"
+    if dm_dir.exists() and (dm_dir / "obs.parquet").exists():
+        dep_obs = pl.read_parquet(dm_dir / "obs.parquet")
+        dep_var = pl.read_parquet(dm_dir / "var.parquet")
+        dep_X = np.asarray(np.load(dm_dir / "X.npy", mmap_mode="r"), dtype=np.float32)
+        dep_ids = {
+            str(mid).strip(): i
+            for i, mid in enumerate(dep_obs["ModelID"].to_list())
+            if mid is not None and str(mid).strip()
+        }
+        dep_g = {str(g): i for i, g in enumerate(dep_var["gene"].to_list())}
+        c_rows = _resolve_human_context_indices(ctxs, human_cell_alias_map(dep_ids))
+        has_c = c_rows >= 0
         if has_c.any():
             hi = np.flatnonzero(has_c)
-            cr = c_rows[vi[hi]]
-            ea_c = ex_v[cr, ia[vi[hi]]]
-            eb_c = ex_v[cr, ib[vi[hi]]]
-            ok_a = np.isfinite(ea_c)
-            ok_b = np.isfinite(eb_c)
-            va[hi[ok_a]] = ea_c[ok_a]
-            vb[hi[ok_b]] = eb_c[ok_b]
-        out[h_idx[vi]] = np.minimum(va, vb)
-    return out
+            cr = c_rows[hi]
+            ia = np.array([dep_g.get(ga[i], -1) for i in hi], dtype=np.int32)
+            ib = np.array([dep_g.get(gb[i], -1) for i in hi], dtype=np.int32)
+            ma = ia >= 0
+            if ma.any():
+                vals = dep_X[cr[ma], ia[ma]]
+                ok = np.isfinite(vals)
+                fit_a[h_idx[hi[ma][ok]]] = vals[ok]
+            mb = ib >= 0
+            if mb.any():
+                vals = dep_X[cr[mb], ib[mb]]
+                ok = np.isfinite(vals)
+                fit_b[h_idx[hi[mb][ok]]] = vals[ok]
+
+    return expr_min, fit_a, fit_b
 
 
 def _pos_cuts(base: pl.DataFrame) -> pl.DataFrame:
@@ -334,11 +432,11 @@ def training_interaction_mask(frame: pl.DataFrame) -> np.ndarray:
 
 
 def _extract_signed_screen_rows(raw: pl.DataFrame) -> pl.DataFrame:
-    """Keep SL (gi_class=1), strict neutral (gi_class=0), and matched-magnitude positive GI (gi_class=-1).
+    """Annotate every assayed pair as SL (1), neutral (0), buffering (-1), or unresolved (-2).
 
-    Positive buffering / suppression hits are extracted from previously discarded non-SL rows whose
-    interaction score clears that screen's `c_edge_cap` cutoff (see `_pos_cuts`) so polarity tests
-    compare true negative vs. true positive epistasis at matched magnitude.
+    Retaining unresolved measurements (`gi_class = -2`, `label = -1`) in held-out splits exposes
+    the complete assayed library for inference so outcome-dependent row filtering cannot leak via
+    within-screen gene frequency. Training splits filter to resolved rows (`gi_class >= -1`).
     """
     base = raw.filter(
         pl.col("species").is_in(ALL_SPECIES)
@@ -360,10 +458,9 @@ def _extract_signed_screen_rows(raw: pl.DataFrame) -> pl.DataFrame:
             .then(pl.lit(-1, dtype=pl.Int8))
             .when(pl.col("label") == 0)
             .then(pl.lit(0, dtype=pl.Int8))
-            .otherwise(pl.lit(-99, dtype=pl.Int8))
+            .otherwise(pl.lit(-2, dtype=pl.Int8))
             .alias("gi_class")
         )
-        .filter(pl.col("gi_class") != -99)
         .with_columns(
             pl.min_horizontal("gene_a", "gene_b").alias("g1"),
             pl.max_horizontal("gene_a", "gene_b").alias("g2"),
@@ -373,15 +470,24 @@ def _extract_signed_screen_rows(raw: pl.DataFrame) -> pl.DataFrame:
         .agg([
             pl.col("mechanism").first().alias("mechanism"),
             pl.col("score").mean().cast(pl.Float32).alias("score"),
-            # If duplicate rows disagree, preserve SL (1) > Positive GI (-1) > Neutral (0)
+            # If duplicate rows disagree, preserve SL (1) > Positive GI (-1) > Neutral (0) > Unresolved (-2)
             pl.when((pl.col("gi_class") == 1).any())
             .then(pl.lit(1, dtype=pl.Int8))
             .when((pl.col("gi_class") == -1).any())
             .then(pl.lit(-1, dtype=pl.Int8))
-            .otherwise(pl.lit(0, dtype=pl.Int8))
+            .when((pl.col("gi_class") == 0).any())
+            .then(pl.lit(0, dtype=pl.Int8))
+            .otherwise(pl.lit(-2, dtype=pl.Int8))
             .alias("gi_class"),
         ])
-        .with_columns((pl.col("gi_class") == 1).cast(pl.Int8).alias("label"))
+        .with_columns(
+            pl.when(pl.col("gi_class") == 1)
+            .then(pl.lit(1, dtype=pl.Int8))
+            .when(pl.col("gi_class") == -2)
+            .then(pl.lit(-1, dtype=pl.Int8))
+            .otherwise(pl.lit(0, dtype=pl.Int8))
+            .alias("label")
+        )
         .rename({"g1": "gene_a", "g2": "gene_b"})
     )
     return labeled
@@ -465,10 +571,16 @@ def _screen_rows() -> pl.DataFrame:
     return pl.concat(parts)
 
 
-def _benchmark_families(clean: pl.DataFrame, families: pl.DataFrame, orth: pl.DataFrame) -> pl.DataFrame:
-    """Extend the published components without moving or joining frozen groups."""
+def _benchmark_families(
+    clean: pl.DataFrame,
+    families: pl.DataFrame,
+    orth: pl.DataFrame,
+    *,
+    force: bool = False,
+) -> pl.DataFrame:
+    """Build or extend orthogroup components without moving frozen groups unless `force=True`."""
     frozen_path = DATA_DIR / "slb/families.parquet"
-    frozen = pl.read_parquet(frozen_path) if frozen_path.exists() else None
+    frozen = pl.read_parquet(frozen_path) if (not force and frozen_path.exists()) else None
     observed = set()
     for side in ("gene_a", "gene_b"):
         observed.update(clean.select("species", side).unique().iter_rows())
@@ -527,7 +639,7 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
     orth.write_parquet(SLB_DIR / "orthologs.parquet")
 
     clean = _screen_rows()
-    fam_table = _benchmark_families(clean, fam_raw, orth)
+    fam_table = _benchmark_families(clean, fam_raw, orth, force=force)
     path = SLB_DIR / "families.parquet"
     if not path.exists() or not pl.read_parquet(path).equals(fam_table):
         fam_table.write_parquet(path)
@@ -557,7 +669,12 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
             .alias("split"),
         )
     )
-    annotated = annotated.with_columns(pl.Series("expr_min", _compute_human_expr_min(annotated)))
+    expr_min, cell_fit_a, cell_fit_b = _compute_human_cell_covariates(annotated)
+    annotated = annotated.with_columns(
+        pl.Series("expr_min", expr_min),
+        pl.Series("fit_a", cell_fit_a),
+        pl.Series("fit_b", cell_fit_b),
+    )
 
     cols = [
         "row_id",
@@ -590,12 +707,14 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
         return len(ordered)
 
     counts: dict[str, int] = {}
-    for sp_name in ("train", "val", "test"):
+    resolved = pl.col("gi_class") >= -1
+    counts["pairs_train"] = _write("train", annotated.filter((pl.col("split") == "train") & resolved))
+    for sp_name in ("val", "test"):
         counts[f"pairs_{sp_name}"] = _write(sp_name, annotated.filter(pl.col("split") == sp_name))
 
     # Track: Cross-Species Zero-Shot (non-human train/val orthogroups -> human test orthogroups)
     counts["pairs_xspecies_train"] = _write(
-        "xspecies_train", annotated.filter((pl.col("species") != "human") & (pl.col("split") == "train"))
+        "xspecies_train", annotated.filter((pl.col("species") != "human") & (pl.col("split") == "train") & resolved)
     )
     counts["pairs_xspecies_val"] = _write(
         "xspecies_val", annotated.filter((pl.col("species") != "human") & (pl.col("split") == "val"))
@@ -606,7 +725,7 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
 
     # Track: Cross-Mechanism (complete KO/deletion train/val -> knockdown CRISPRi/RNAi test)
     counts["pairs_xmech_train"] = _write(
-        "xmech_train", annotated.filter(pl.col("mechanism").is_in(KO_MECHANISMS) & (pl.col("split") == "train"))
+        "xmech_train", annotated.filter(pl.col("mechanism").is_in(KO_MECHANISMS) & (pl.col("split") == "train") & resolved)
     )
     counts["pairs_xmech_val"] = _write(
         "xmech_val", annotated.filter(pl.col("mechanism").is_in(KO_MECHANISMS) & (pl.col("split") == "val"))

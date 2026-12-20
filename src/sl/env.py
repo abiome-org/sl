@@ -87,6 +87,8 @@ class LatentEpistasisEnv:
         self.rng = np.random.default_rng(seed)
 
         df = load_split(split, species=species)
+        if "gi_class" in df.columns:
+            df = df.filter(pl.col("gi_class") >= -1)
         self._single_fitness: dict[tuple[str, str], float] = {}
         if "fit_a" in df.columns and "fit_b" in df.columns:
             fit_tbl = (
@@ -95,7 +97,8 @@ class LatentEpistasisEnv:
                     df.select([pl.col("species"), pl.col("gene_b").alias("gene"), pl.col("fit_b").alias("fitness")]),
                 ])
                 .filter(pl.col("fitness").is_not_null() & pl.col("fitness").is_finite())
-                .unique(subset=["species", "gene"])
+                .group_by(["species", "gene"])
+                .agg(pl.col("fitness").mean())
             )
             for sp, g, f in zip(
                 fit_tbl["species"].to_list(),

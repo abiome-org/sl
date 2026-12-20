@@ -1,8 +1,13 @@
-"""Monomodal multi-species corpus index and cliff-stratified 281-token scene assembler.
+"""Monomodal multi-species corpus index with orthogroup-invariant pair-edge physics and living cliff-edge backgrounds.
 
-Compiles strictly monomodal biological tables (baseline omics, single-gene perturbation viability
-and transcriptional recoil, somatic alterations, evolutionary loss, protein embeddings, and
-AlphaFold structure geometry) into a fast cached index across all 7 SLB species.
+Each scene packs 4 genes (A, B, W1 pathway partner, W2 3rd-paralog buffer):
+- 4 orthogroup-safe intrinsic tokens (48-d physical/structural/PCA summary; no raw 1152-d gene-ID memorization)
+- 6 pure monomodal pair-interaction edge tokens EDGE(i, j) for all unordered pairs in {A, B, W1, W2} (74-d exact
+  full-corpus correlations, cross-modal capacity cliffs, Wainberg GLS DepMap, direct perturbation recoil,
+  3rd-paralog isolation, and target-context state)
+- 4 x 16 = 64 living gene-background tokens (exact target c* + 15 cliff-edge living lines; full-corpus static
+  correlation/cliff statistics live losslessly in EDGE without per-gene eigen-fingerprints)
+- 16 [REG] + 1 [QUERY] = 91 tokens total. Strictly zero SL labels in corpus construction.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ import csv
 import gzip
 import hashlib
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,40 +28,90 @@ import torch
 from sl.data import DATA_DIR, load_orthologs
 
 SPECIES_LIST = ("human", "scer", "spom", "bsub", "cele", "dmel", "mmus")
-CACHE_VERSION = "v1"
+CACHE_VERSION = "v4"
 CACHE_DIR = DATA_DIR / "_principia_cache"
 
-N_GENES = 8
-N_BGS = 32
+N_GENES = 4
+N_EDGES = 6  # unordered pairs in K_4: (0,1), (0,2), (0,3), (1,2), (1,3), (2,3)
+EDGE_PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+N_EIGEN_BGS = 0
+N_RAW_REF_BGS = 15  # 1 exact target context c* + 15 cliff-edge living lines (full-corpus physics live losslessly in EDGE)
+N_BGS = 1 + N_RAW_REF_BGS + N_EIGEN_BGS  # 16 (91 tokens total; zero static per-gene eigen-fingerprint memorization)
 N_SLOTS = 13
 D_READ = 14
 D_ESMC = 1152
+D_ESMC_PCA = 16
 D_AF = 17
-D_EVO = 16
-D_INTR = D_ESMC + D_AF + D_EVO  # 1185
+D_EVO = 15  # 2 obs flags + 3 paxdb + 10 evo rates
+D_INTR = D_AF + D_EVO + D_ESMC_PCA  # 48 orthogroup-safe physical/structural/PCA intrinsic dims
+D_EDGE = 74
 
-# Global physical operator metadata for the 13 modal slots:
-# [status_binary, dosage, log10_tau, ch0..ch6] (10 dims).
-# Combined with [val_std, dev_gene_med, status_obs, status_extreme] (4 dims) -> 14-d r_m.
-# Channels: 0=mRNA, 1=protein, 2=CN/inact, 3=viability, 4=epigenetic/phospho, 5=perturb_recoil, 6=evo_loss
+
+def _make_edge_slot_deps() -> np.ndarray:
+    """Return (D_EDGE, N_SLOTS) bool table marking which modality slots each edge feature depends on."""
+    m = np.zeros((D_EDGE, N_SLOTS), dtype=bool)
+    # 6..31: per-slot same-modality full-corpus correlation + obs flag
+    for s in range(N_SLOTS):
+        m[6 + 2 * s, s] = True
+        m[6 + 2 * s + 1, s] = True
+    # 32..45: cross-modal physical capacity cliffs
+    m[32:36, [0, 7]] = True
+    m[36:38, [0, 10]] = True
+    m[38, [0, 9]] = True
+    m[39:41, [1, 7]] = True
+    m[41:43, [3, 7]] = True
+    m[43:45, [4, 5, 7]] = True
+    m[45, [0, 7]] = True
+    # 46..49: direct perturbation-to-response recoil X[i,j]
+    m[46:50, 11] = True
+    # 54..62: target-context un-residualized val_std pairwise state
+    m[54:57, 0] = True
+    m[57:59, 1] = True
+    m[59, 2] = True
+    m[60, [3, 4, 5]] = True
+    m[61:63, [7, 10]] = True
+    # 64..71: Wainberg GLS dep, 3rd-paralog isolation/ctx, residualized ctx devs, RRBS, DEMETER2
+    m[64, 7] = True
+    m[66, 0] = True
+    m[67, 0] = True
+    m[68, 1] = True
+    m[69, [7, 10]] = True
+    m[70, 6] = True
+    m[71, 10] = True
+    return m
+
+
+EDGE_CONT_MASK = np.ones(D_EDGE, dtype=bool)
+EDGE_CONT_MASK[[2, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 49, 50, 63, 72]] = False
+EDGE_SLOT_DEPS = _make_edge_slot_deps()  # (74, 13) bool
+# Pure monomodal signed capacity-cliff and paralog-isolation channels where higher value strictly increases SL
+# (excludes symmetric co-variation channels that elevate both SL and positive buffering, and all target-context marginals).
+PHYS_POS_IDX = (0, 3, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 52, 64, 65, 72, 73)
+PHYS_RECIP_POS = PHYS_POS_IDX.index(72)
+# Ortholog-imputed cliff positions inside PHYS_POS_IDX (downweighted on nonhuman pairs where native assays exist)
+PHYS_CLIFF_POS = tuple(i for i, d in enumerate(PHYS_POS_IDX) if (32 <= d <= 44) or d == 64)
+# Native experimental assay correlations used by species lacking cell-line cross-modal cliffs (scer/spom/bsub)
+NONHUMAN_NATIVE_IDX = (6, 8, 20, 22, 26, 28)
+
 SLOT_NAMES = (
-    "mrna",          # 0: intact mRNA abundance (delta=0.0, tau=0.0, ch=0)
-    "protein_1",     # 1: mass-spec proteomics primary (ProCan / pombe proteome)
-    "protein_2",     # 2: mass-spec proteomics secondary (Gygi)
-    "copy_number",   # 3: intact DNA copy number
-    "somatic_inact", # 4: binary somatic inactivation (CCLE/TCGA)
-    "somatic_homdel",# 5: binary homozygous deletion (CCLE/TCGA)
-    "epigenetic",    # 6: promoter methylation / phospho (RRBS / RPPA)
-    "viab_ko_1",     # 7: complete KO viability primary (DepMap26q1 / yeastphenome_haphom / rodriguezlopez / bsub_gem / orcs_fly)
-    "viab_ko_2",     # 8: complete KO viability secondary (DepMap24q4 prob / hillenmeyer / spom_kinase)
-    "viab_ko_3",     # 9: complete KO viability tertiary (ProjectScore)
-    "viab_kd",       # 10: partial knockdown viability (DEMETER2 RNAi / yeastphenome_het, delta=-0.5)
-    "perturb_recoil",# 11: single-gene perturb-seq / deleteome transcriptional recoil
-    "evo_loss",      # 12: phylogenetic gene loss across species/branches
+    "mrna",           # 0: intact mRNA abundance (delta=0.0, tau=0.0, ch=0)
+    "protein_1",      # 1: mass-spec proteomics primary (ProCan / pombe proteome)
+    "protein_2",      # 2: mass-spec proteomics secondary (Gygi)
+    "copy_number",    # 3: intact DNA copy number
+    "somatic_inact",  # 4: binary somatic inactivation (CCLE/TCGA)
+    "somatic_homdel", # 5: binary homozygous deletion (CCLE/TCGA)
+    "epigenetic",     # 6: promoter methylation / phospho (RRBS / RPPA)
+    "viab_ko_1",      # 7: complete KO viability primary (DepMap26q1 / yeastphenome_haphom / rodriguezlopez / bsub_gem / orcs_fly)
+    "viab_ko_2",      # 8: complete KO viability secondary (DepMap24q4 prob / hillenmeyer / spom_kinase)
+    "viab_ko_3",      # 9: complete KO viability tertiary (ProjectScore)
+    "viab_kd",        # 10: partial knockdown viability (DEMETER2 RNAi / yeastphenome_het, delta=-0.5)
+    "perturb_recoil", # 11: single-gene perturb-seq / deleteome transcriptional recoil
+    "evo_loss",       # 12: phylogenetic gene loss across species/branches
 )
 
+
 def _make_slot_meta() -> np.ndarray:
-    # Columns: [status_binary, dosage, log10_tau, ch0, ch1, ch2, ch3, ch4, ch5, ch6]
+    # Columns: [status_binary, dosage, log10_tau, ch0..ch6]
     specs = [
         (0.0,  0.0,  0.0, 0),  # 0 mrna
         (0.0,  0.0,  0.0, 1),  # 1 protein_1
@@ -79,9 +135,9 @@ def _make_slot_meta() -> np.ndarray:
         out[i, 3 + ch] = 1.0
     return out
 
+
 SLOT_META = _make_slot_meta()  # (13, 10) float32
 BASELINE_SLOTS = (0, 1, 2, 3, 4, 5, 6, 12)
-VIABILITY_SLOTS = (7, 8, 9, 10)
 
 
 def _robust_std_and_dev(X: np.ndarray, *, binary: bool = False) -> tuple[np.ndarray, np.ndarray]:
@@ -93,7 +149,6 @@ def _robust_std_and_dev(X: np.ndarray, *, binary: bool = False) -> tuple[np.ndar
         return nan, nan
 
     if binary:
-        # Global binary scale + gene-level deviation from mean frequency
         Xf = np.where(fin, (X > 0).astype(np.float32), 0.0)
         cnt = np.maximum(fin.sum(axis=0, keepdims=True), 1)
         freq = Xf.sum(axis=0, keepdims=True) / cnt
@@ -102,15 +157,14 @@ def _robust_std_and_dev(X: np.ndarray, *, binary: bool = False) -> tuple[np.ndar
         dev_med = np.where(fin, np.clip((Xf - freq) / sd_g, -6.0, 6.0), np.nan)
         return val_std.astype(np.float16), dev_med.astype(np.float16)
 
-    # Global standardization across matrix (dataset-level val_std)
     vals_f = X[fin]
     g_med = float(np.median(vals_f))
     g_mad = float(np.median(np.abs(vals_f - g_med))) * 1.4826
     g_scale = g_mad if g_mad > 1e-4 else max(float(np.std(vals_f)), 1e-4)
     val_std = np.where(fin, np.clip((X - g_med) / g_scale, -6.0, 6.0), np.nan)
 
-    # Per-gene median and robust scale (dev_gene_med)
-    with np.errstate(all="ignore"):
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)
         col_med = np.nanmedian(X, axis=0)
         col_mad = np.nanmedian(np.abs(X - col_med[None, :]), axis=0) * 1.4826
         col_std = np.nanstd(X, axis=0)
@@ -118,6 +172,76 @@ def _robust_std_and_dev(X: np.ndarray, *, binary: bool = False) -> tuple[np.ndar
     col_scale = np.where(col_mad > 1e-4, col_mad, np.where(col_std > 1e-4, col_std, g_scale))
     dev_med = np.where(fin, np.clip((X - col_med[None, :]) / col_scale[None, :], -6.0, 6.0), np.nan)
     return val_std.astype(np.float16), dev_med.astype(np.float16)
+
+
+def _lineage_residualize(M: np.ndarray, lineages: np.ndarray) -> np.ndarray:
+    """Subtract within-lineage per-gene means while keeping unobserved entries as NaN."""
+    M = np.asarray(M, dtype=np.float32)
+    out = np.full_like(M, np.nan)
+    for lin in np.unique(lineages):
+        m = lineages == lin
+        sub = M[m]
+        fin = np.isfinite(sub)
+        mu = np.where(fin, sub, 0.0).sum(axis=0) / np.maximum(fin.sum(axis=0), 1)
+        out[m] = np.where(fin, sub - mu[None, :], np.nan)
+    return out
+
+
+def _eigen_project_matrix(X: np.ndarray, k: int, *, drop_top: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Compress full (N_rows, N_g) matrix into k orthonormal eigen-backgrounds (k, N_g) via randomized/Gram SVD.
+
+    Returns (val_proj, dev_proj) as float16 with NaN for genes unobserved in X.
+    """
+    n_r, n_g = X.shape
+    nan_out = np.full((k, n_g), np.nan, dtype=np.float16)
+    if n_r < 2 or k <= 0:
+        return nan_out, nan_out
+
+    fin_cnt = np.isfinite(X).sum(axis=0)
+    obs_g = fin_cnt >= max(2, min(5, n_r // 4))
+    if obs_g.sum() < 4:
+        return nan_out, nan_out
+
+    Xf = np.nan_to_num(X.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    # Center per-gene across rows
+    mu = Xf.sum(axis=0, keepdims=True) / np.maximum(fin_cnt[None, :], 1)
+    Xc = np.where(np.isfinite(X), Xf - mu, 0.0)
+    sd = np.sqrt(np.maximum((Xc * Xc).sum(axis=0, keepdims=True) / np.maximum(fin_cnt[None, :], 1), 1e-6))
+    Xz = np.clip(Xc / sd, -6.0, 6.0)
+
+    k_need = min(k + drop_top, min(n_r, int(obs_g.sum())) - 1)
+    if k_need <= drop_top:
+        return nan_out, nan_out
+
+    # Fast exact Gram SVD when n_r <= 2000; randomized range finder when n_r > 2000 (e.g. yeastphenome 8372)
+    X_sub = Xz[:, obs_g]
+    if n_r <= 2000:
+        gram = X_sub @ X_sub.T
+        _, evecs = np.linalg.eigh(gram)
+        u_cols = evecs[:, -(k_need):][:, ::-1]  # descending singular value order
+    else:
+        rng = np.random.default_rng(42)
+        p_dim = min(k_need + 16, min(n_r, X_sub.shape[1]))
+        omega = rng.standard_normal((X_sub.shape[1], p_dim)).astype(np.float32)
+        y_mat = X_sub @ omega
+        q_mat, _ = np.linalg.qr(y_mat, mode="reduced")
+        # One power iteration for clean singular spectrum
+        y_mat = X_sub @ (X_sub.T @ q_mat)
+        q_mat, _ = np.linalg.qr(y_mat, mode="reduced")
+        b_mat = q_mat.T @ X_sub
+        ub, _, _ = np.linalg.svd(b_mat, full_matrices=False)
+        u_cols = (q_mat @ ub)[:, :k_need]
+
+    u_use = u_cols[:, drop_top : drop_top + k]  # (n_r, k_eff)
+    k_eff = u_use.shape[1]
+    proj = u_use.T @ Xz  # (k_eff, n_g)
+    # Scale to unit per-gene RMS (~O(1)) so inner products across eigen-bgs stay directly comparable
+    norms = np.maximum(np.linalg.norm(proj, axis=0, keepdims=True), 1e-6)
+    proj_norm = np.clip(proj * (np.sqrt(float(k_eff)) / norms), -6.0, 6.0)
+
+    out = np.full((k, n_g), np.nan, dtype=np.float16)
+    out[:k_eff, obs_g] = proj_norm[:, obs_g].astype(np.float16)
+    return out, out.copy()
 
 
 def _topk_cosine_neighbors(X: np.ndarray, k: int = 8, chunk: int = 2048) -> np.ndarray:
@@ -128,7 +252,7 @@ def _topk_cosine_neighbors(X: np.ndarray, k: int = 8, chunk: int = 2048) -> np.n
         return out
     Xf = np.nan_to_num(X.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
     norms = np.linalg.norm(Xf, axis=1, keepdims=True)
-    valid = (norms[:, 0] > 1e-6)
+    valid = norms[:, 0] > 1e-6
     if valid.sum() <= 1:
         return out
     Xn = np.divide(Xf, np.maximum(norms, 1e-8), dtype=np.float32)
@@ -137,7 +261,7 @@ def _topk_cosine_neighbors(X: np.ndarray, k: int = 8, chunk: int = 2048) -> np.n
     Xt = Xn.T
     for s in range(0, n, chunk):
         e = min(s + chunk, n)
-        sim = Xn[s:e] @ Xt  # (c, n)
+        sim = Xn[s:e] @ Xt
         sim[:, ~valid] = -2.0
         rows = np.arange(e - s)
         sim[rows, s + rows] = -2.0
@@ -147,8 +271,7 @@ def _topk_cosine_neighbors(X: np.ndarray, k: int = 8, chunk: int = 2048) -> np.n
         top_idx = np.take_along_axis(idx, order, axis=1)
         top_vals = np.take_along_axis(vals, order, axis=1)
         top_idx = np.where(top_vals > -1.5, top_idx, -1)
-        v_mask = valid[s:e]
-        out[s:e, :k_eff] = np.where(v_mask[:, None], top_idx, -1)
+        out[s:e, :k_eff] = np.where(valid[s:e, None], top_idx, -1)
     return out
 
 
@@ -172,14 +295,23 @@ def _canonical_species_genes(species: str, data_dir: Path) -> list[str]:
 
 @dataclass
 class BgGroup:
-    """Compact dense modal block for one coherent family of backgrounds."""
+    """Compact dense modal block for one coherent family of raw living backgrounds."""
 
     name: str
-    slots: tuple[int, ...]          # global slot IDs (length S)
-    val_std: np.ndarray             # (N_bg, N_g, S) float16 (NaN where unobserved)
-    dev_med: np.ndarray             # (N_bg, N_g, S) float16 (NaN where unobserved)
-    bg_keys: list[str]              # canonical background identifiers (length N_bg)
-    offset: int = 0                 # global bg offset within species
+    slots: tuple[int, ...]
+    val_std: np.ndarray     # (N_bg, N_g, S) float16 (un-residualized standardized value for target context)
+    dev_med: np.ndarray     # (N_bg, N_g, S) float16 (lineage-residualized deviation where lineages exist)
+    bg_keys: list[str]
+    offset: int = 0
+
+
+@dataclass
+class DirectPertMatrix:
+    """Compact direct single-gene perturbation-to-response lookup X[pert_gene, resp_gene]."""
+
+    mat: np.ndarray        # (N_obs_g, N_var_g) float16
+    obs_g2r: np.ndarray    # (N_g,) int32 -> row in mat or -1
+    var_g2c: np.ndarray    # (N_g,) int32 -> col in mat or -1
 
 
 @dataclass
@@ -187,24 +319,143 @@ class SpeciesStore:
     species: str
     genes: list[str]
     g2i: dict[str, int]
-    intr: np.ndarray                # (N_g, 1185) float16
-    wing_intr: np.ndarray           # (N_g, 8) int32
-    wing_cov: np.ndarray            # (N_g, 8) int32
+    intr: np.ndarray                      # (N_g, 48) float16 (orthogroup-safe physical/structural/PCA)
+    esmc: np.ndarray                      # (N_g, 1152) float16 unit-norm (strictly for pairwise edge geometry)
+    esmc_obs: np.ndarray                  # (N_g,) bool
+    af_vec: np.ndarray                    # (N_g, 17) float16 standardized
+    af_obs: np.ndarray                    # (N_g,) bool
+    wing_intr: np.ndarray                 # (N_g, 8) int32
+    wing_cov: np.ndarray                  # (N_g, 8) int32
     groups: list[BgGroup]
     n_bgs: int
-    bg_to_group: np.ndarray         # (n_bgs, 2) int32 -> (group_idx, local_bg_idx)
-    ctx_map: dict[str, int]         # uppercase stripped context key -> global bg_idx
-    low_bgs: np.ndarray             # (N_g, 16) int32
-    high_bgs: np.ndarray            # (N_g, 8) int32
-    rich_bgs: np.ndarray            # (N_rich,) int32 (backgrounds with high observation density)
-    multimodal_bgs: np.ndarray      # (N_mm,) int32 (backgrounds with >= 2 slots active, e.g. cell lines)
+    bg_to_group: np.ndarray               # (n_bgs, 2) int32 -> (group_idx, local_bg_idx)
+    ctx_map: dict[str, int]               # uppercase stripped context key -> global raw bg_idx
+    low_bgs: np.ndarray                   # (N_g, 16) int32
+    high_bgs: np.ndarray                  # (N_g, 8) int32
+    rich_bgs: np.ndarray                  # (N_rich,) int32
+    multimodal_bgs: np.ndarray            # (N_mm,) int32
+    eigen_val: np.ndarray                 # (N_g, 48, 13) float16 (NaN where unobserved)
+    # Full-corpus pairwise edge lookup stores (zero lossy compression)
+    slot_vecs: dict[int, np.ndarray]      # slot -> (N_g, R) float16 unit-norm centered vectors
+    slot_obs: dict[int, np.ndarray]       # slot -> (N_g,) bool
+    slot_corr: dict[int, np.ndarray]      # slot -> (N_g, N_g) float16 exact corr for large-row small-gene matrices
+    cliff_mats: dict[str, np.ndarray]     # named (N_g, N_cl) float16 matrices for human cross-modal cliffs
+    direct_pert: DirectPertMatrix | None  # direct X[i, j] single-gene perturbation response matrix
 
 
-def _load_intrinsic_matrix(species: str, genes: list[str], g2i: dict[str, int], data_dir: Path) -> np.ndarray:
+def _centered_unit_rows(X: np.ndarray, *, max_dim: int = 1500, drop_top: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Convert (N_rows, N_g) matrix into unit-norm (N_g, R) float16 + (N_g,) bool obs mask for exact dot-product corr."""
+    n_r, n_g = X.shape
+    fin = np.isfinite(X)
+    cnt = fin.sum(axis=0)
+    obs = cnt >= max(2, min(5, n_r // 4))
+    if not obs.any() or n_r < 2:
+        return np.zeros((n_g, 1), dtype=np.float16), np.zeros(n_g, dtype=bool)
+    # Keep rows with at least 2 finite entries
+    row_ok = fin.sum(axis=1) >= 2
+    X_use = X[row_ok]
+    fin_u = fin[row_ok]
+    n_ru = X_use.shape[0]
+    if n_ru < 2:
+        return np.zeros((n_g, 1), dtype=np.float16), np.zeros(n_g, dtype=bool)
+    Xf = np.nan_to_num(X_use.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    mu = np.where(fin_u, Xf, 0.0).sum(axis=0, keepdims=True) / np.maximum(fin_u.sum(axis=0, keepdims=True), 1)
+    Xc = np.where(fin_u, Xf - mu, 0.0)
+    if n_ru <= max_dim and drop_top == 0:
+        vecs = Xc.T  # (N_g, n_ru)
+    else:
+        k_use = min(256, min(n_ru, int(obs.sum())) - 1 - drop_top)
+        if k_use <= 0:
+            return np.zeros((n_g, 1), dtype=np.float16), np.zeros(n_g, dtype=bool)
+        rng = np.random.default_rng(42)
+        X_sub = Xc[:, obs]
+        p_dim = min(k_use + drop_top + 16, min(n_ru, X_sub.shape[1]))
+        omega = rng.standard_normal((X_sub.shape[1], p_dim)).astype(np.float32)
+        q_mat, _ = np.linalg.qr(X_sub @ omega, mode="reduced")
+        q_mat, _ = np.linalg.qr(X_sub @ (X_sub.T @ q_mat), mode="reduced")
+        ub, _, _ = np.linalg.svd(q_mat.T @ X_sub, full_matrices=False)
+        u_cols = (q_mat @ ub)[:, drop_top : drop_top + k_use]
+        vecs = (u_cols.T @ Xc).T  # (N_g, k_use)
+    nrm = np.linalg.norm(vecs, axis=1, keepdims=True)
+    obs = obs & (nrm[:, 0] > 1e-6)
+    vecs_n = np.where(obs[:, None], vecs / np.maximum(nrm, 1e-6), 0.0)
+    return np.ascontiguousarray(vecs_n.astype(np.float16)), obs
+
+
+def _exact_corr_matrix(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compute exact full-rank (N_g, N_g) float16 correlation matrix for compact genomes (N_g <= 7000)."""
+    n_r = X.shape[0]
+    fin = np.isfinite(X)
+    cnt = fin.sum(axis=0)
+    obs = cnt >= max(2, min(5, n_r // 4))
+    Xf = np.nan_to_num(X.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    mu = np.where(fin, Xf, 0.0).sum(axis=0, keepdims=True) / np.maximum(cnt[None, :], 1)
+    Xc = np.where(fin, Xf - mu, 0.0)
+    nrm = np.linalg.norm(Xc, axis=0, keepdims=True)
+    obs = obs & (nrm[0] > 1e-6)
+    Xn = np.where(obs[None, :], Xc / np.maximum(nrm, 1e-6), 0.0)
+    C = np.clip(Xn.T @ Xn, -1.0, 1.0).astype(np.float16)
+    return np.ascontiguousarray(C), obs
+
+
+def _build_direct_pert_matrix(
+    X: np.ndarray, obs_genes: list[str | None], var_genes: list[str | None], g2i: dict[str, int], n_g: int
+) -> DirectPertMatrix | None:
+    """Pack direct perturbation->response matrix X[pert_g, resp_g] into compact float16 indexed by species gene IDs."""
+    obs_buckets: dict[int, list[int]] = {}
+    for ri, g in enumerate(obs_genes):
+        if g is not None:
+            gi = g2i.get(str(g))
+            if gi is not None:
+                obs_buckets.setdefault(gi, []).append(ri)
+    var_map: dict[int, int] = {}
+    for ci, g in enumerate(var_genes):
+        if g is not None:
+            gi = g2i.get(str(g))
+            if gi is not None and gi not in var_map:
+                var_map[gi] = ci
+    if not obs_buckets or not var_map:
+        return None
+    obs_ids = sorted(obs_buckets)
+    var_ids = sorted(var_map)
+    var_cols = np.array([var_map[gi] for gi in var_ids], dtype=np.int64)
+    mat = np.full((len(obs_ids), len(var_ids)), np.nan, dtype=np.float32)
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for out_r, gi in enumerate(obs_ids):
+            rlist = obs_buckets[gi]
+            if len(rlist) == 1:
+                mat[out_r] = X[rlist[0], var_cols]
+            else:
+                mat[out_r] = np.nanmean(X[rlist][:, var_cols], axis=0)
+    # Robust global standardization so values sit cleanly on ~[-5, +5]
+    fin = np.isfinite(mat)
+    if fin.any():
+        vals = mat[fin]
+        med = float(np.median(vals))
+        mad = float(np.median(np.abs(vals - med))) * 1.4826
+        sc = mad if mad > 1e-4 else max(float(np.std(vals)), 1e-4)
+        mat = np.where(fin, np.clip((mat - med) / sc, -6.0, 6.0), np.nan)
+    obs_g2r = np.full(n_g, -1, dtype=np.int32)
+    for out_r, gi in enumerate(obs_ids):
+        obs_g2r[gi] = out_r
+    var_g2c = np.full(n_g, -1, dtype=np.int32)
+    for out_c, gi in enumerate(var_ids):
+        var_g2c[gi] = out_c
+    return DirectPertMatrix(np.ascontiguousarray(mat.astype(np.float16)), obs_g2r, var_g2c)
+
+
+def _load_intrinsic_matrix(
+    species: str, genes: list[str], g2i: dict[str, int], data_dir: Path
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Load orthogroup-safe 48-d intrinsic matrix plus separate unit-norm ESMC & AF arrays for pairwise edge geometry."""
     n_g = len(genes)
     intr = np.zeros((n_g, D_INTR), dtype=np.float32)
+    esmc = np.zeros((n_g, D_ESMC), dtype=np.float32)
+    esmc_obs = np.zeros(n_g, dtype=bool)
+    af_vec = np.zeros((n_g, D_AF), dtype=np.float32)
+    af_obs = np.zeros(n_g, dtype=bool)
 
-    # 1. ESM-C 600M mean embeddings (1152-d, L2-normalized)
     esmc_path = data_dir / "features/plm_esmc_600m.parquet"
     if esmc_path.exists():
         df = pl.read_parquet(esmc_path, columns=["species", "gene_id", "mean"]).filter(pl.col("species") == species)
@@ -212,21 +463,21 @@ def _load_intrinsic_matrix(species: str, genes: list[str], g2i: dict[str, int], 
             g_ids = df["gene_id"].to_list()
             vecs = df["mean"].to_numpy()
             if vecs.ndim == 2 and vecs.shape[1] == D_ESMC:
-                norms = np.maximum(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-8)
-                vecs = (vecs / norms).astype(np.float32)
+                norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+                valid = norms[:, 0] > 1e-6
+                vecs_n = np.where(valid[:, None], vecs / np.maximum(norms, 1e-8), 0.0).astype(np.float32)
                 for r, gid in enumerate(g_ids):
                     idx = g2i.get(gid)
-                    if idx is not None:
-                        intr[idx, :D_ESMC] = vecs[r]
+                    if idx is not None and valid[r]:
+                        esmc[idx] = vecs_n[r]
+                        esmc_obs[idx] = True
 
-    # 2. AlphaFold geometry / disorder profile (17 scalars)
     af_path = data_dir / "features/structure_af.parquet"
     if af_path.exists():
         df = pl.read_parquet(af_path).filter(pl.col("species") == species)
         af_cols = [c for c in df.columns if c not in ("species", "gene_id", "uniprot")][:D_AF]
         if len(df) and af_cols:
             mat = df.select(af_cols).to_numpy().astype(np.float32)
-            # Robust per-column standardization within species
             for c in range(mat.shape[1]):
                 col = mat[:, c]
                 fin = np.isfinite(col)
@@ -240,15 +491,16 @@ def _load_intrinsic_matrix(species: str, genes: list[str], g2i: dict[str, int], 
             for r, gid in enumerate(df["gene_id"].to_list()):
                 idx = g2i.get(gid)
                 if idx is not None:
-                    intr[idx, D_ESMC : D_ESMC + mat.shape[1]] = mat[r]
+                    af_vec[idx, : mat.shape[1]] = mat[r]
+                    af_obs[idx] = np.linalg.norm(mat[r]) > 1e-4
 
-    # 3. Monomodal abundance & evolutionary constraint summary (16 scalars)
-    evo_base = D_ESMC + D_AF
-    # Col 0: has_esmc, Col 1: has_af
-    intr[:, evo_base + 0] = (np.linalg.norm(intr[:, :D_ESMC], axis=1) > 1e-4).astype(np.float32)
-    intr[:, evo_base + 1] = (np.linalg.norm(intr[:, D_ESMC:evo_base], axis=1) > 1e-4).astype(np.float32)
+    # Layout of orthogroup-safe 48-d intr:
+    # [0..16]: AF 17-d, [17..18]: has_esmc/has_af, [19..21]: PaxDB (3), [22..31]: evo rates (10), [32..47]: global ESMC PCA-16
+    intr[:, :D_AF] = af_vec
+    evo_base = D_AF
+    intr[:, evo_base + 0] = esmc_obs.astype(np.float32)
+    intr[:, evo_base + 1] = af_obs.astype(np.float32)
 
-    # Cols 2-4: PaxDB protein abundance (log10_ppm, rank_pct, obs)
     pax_path = data_dir / "features/protein_abundance_paxdb.parquet"
     if pax_path.exists():
         df = pl.read_parquet(pax_path).filter(pl.col("species") == species)
@@ -267,7 +519,6 @@ def _load_intrinsic_matrix(species: str, genes: list[str], g2i: dict[str, int], 
                     if np.isfinite(rp[r]):
                         intr[idx, evo_base + 3] = float(rp[r] * 2.0 - 1.0)
 
-    # Cols 5-15: evolutionary loss rate summaries from data/evo/
     evo_dirs_by_sp = {
         "human": [
             ("evo/loss_human_eukaryota", "loss.npz"),
@@ -295,16 +546,9 @@ def _load_intrinsic_matrix(species: str, genes: list[str], g2i: dict[str, int], 
             ("evo/loss_bsub_firmicutes", "loss.npz"),
             ("evo/loss_bsub_bacilli", "loss.npz"),
         ],
-        "cele": [
-            ("evo/loss_cele_eukaryota", "loss.npz"),
-            ("evo/loss_cele_metazoa", "loss.npz"),
-        ],
-        "dmel": [
-            ("evo/loss_dmel_metazoa", "loss.npz"),
-        ],
-        "mmus": [
-            ("evo/loss_mmus_mammalia", "loss.npz"),
-        ],
+        "cele": [("evo/loss_cele_eukaryota", "loss.npz"), ("evo/loss_cele_metazoa", "loss.npz")],
+        "dmel": [("evo/loss_dmel_metazoa", "loss.npz")],
+        "mmus": [("evo/loss_mmus_mammalia", "loss.npz")],
     }
     for j, (rel_dir, npz_name) in enumerate(evo_dirs_by_sp.get(species, [])[:10]):
         p = data_dir / rel_dir
@@ -324,13 +568,51 @@ def _load_intrinsic_matrix(species: str, genes: list[str], g2i: dict[str, int], 
                 if gi is not None and c_idx < len(z):
                     intr[gi, evo_base + 5 + j] = float(z[c_idx])
 
-    return intr.astype(np.float16)
+    # Unsupervised low-rank global PCA-16 of ESMC (broad biochemical fold class without 1152-d gene-ID memorization)
+    if int(esmc_obs.sum()) > D_ESMC_PCA + 4:
+        E_sub = esmc[esmc_obs]
+        mu_e = E_sub.mean(axis=0, keepdims=True)
+        Ec = E_sub - mu_e
+        # Exact covariance eigendecomposition on 1152x1152 (< 0.1s)
+        cov = (Ec.T @ Ec) / float(len(Ec))
+        _, evecs = np.linalg.eigh(cov)
+        basis = evecs[:, -D_ESMC_PCA:][:, ::-1]
+        proj = Ec @ basis
+        sd_p = np.maximum(proj.std(axis=0, keepdims=True), 1e-4)
+        intr[esmc_obs, D_AF + D_EVO :] = np.clip(proj / sd_p, -5.0, 5.0)
+
+    return (
+        intr.astype(np.float16),
+        np.ascontiguousarray(esmc.astype(np.float16)),
+        esmc_obs,
+        np.ascontiguousarray(af_vec.astype(np.float16)),
+        af_obs,
+    )
 
 
-def _align_matrix_to_genes(
-    X: np.ndarray, src_genes: list[str], g2i: dict[str, int], n_g: int
+def _align_perturbation_rows_to_genes(
+    X: np.ndarray, obs_genes: list[str | None], g2i: dict[str, int], n_g: int
 ) -> np.ndarray:
-    """Scatter (N_bg, N_src) into (N_bg, n_g) float32 filled with NaN."""
+    """Aggregate perturbation-side profiles (rows=perturbed genes, cols=measured readouts) into (N_readouts, N_g)."""
+    buckets: dict[int, list[int]] = {}
+    for ri, g in enumerate(obs_genes):
+        if g is None:
+            continue
+        gi = g2i.get(str(g))
+        if gi is not None:
+            buckets.setdefault(gi, []).append(ri)
+    out = np.full((X.shape[1], n_g), np.nan, dtype=np.float32)
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for gi, rlist in buckets.items():
+            if len(rlist) == 1:
+                out[:, gi] = X[rlist[0]]
+            else:
+                out[:, gi] = np.nanmean(X[rlist], axis=0)
+    return out
+
+
+def _align_matrix_to_genes(X: np.ndarray, src_genes: list[str], g2i: dict[str, int], n_g: int) -> np.ndarray:
     out = np.full((X.shape[0], n_g), np.nan, dtype=np.float32)
     src_idx, dst_idx = [], []
     seen: set[int] = set()
@@ -347,26 +629,34 @@ def _align_matrix_to_genes(
 
 def _build_human_groups(
     genes: list[str], g2i: dict[str, int], data_dir: Path
-) -> tuple[list[BgGroup], dict[str, int], np.ndarray]:
-    """Build aligned human cell-line multi-omic block + Perturb-seq + evo loss blocks."""
+) -> tuple[
+    list[BgGroup],
+    dict[str, int],
+    np.ndarray,
+    np.ndarray,
+    dict[int, np.ndarray],
+    dict[int, np.ndarray],
+    dict[int, np.ndarray],
+    dict[str, np.ndarray],
+    DirectPertMatrix | None,
+]:
+    """Build lineage-residualized human living cell-line block + shared 48-mode multi-omic eigen-backgrounds."""
     n_g = len(genes)
-    groups: list[BgGroup] = []
     ctx_map: dict[str, int] = {}
 
-    # --- Group 0: Aligned Living Human Cell Lines (slots 0..10) ---
     dm_obs = pl.read_parquet(data_dir / "outcomes/depmap_26q1/obs.parquet")
     dm_var = pl.read_parquet(data_dir / "outcomes/depmap_26q1/var.parquet")
     dm_achs = dm_obs["ModelID"].to_list()
+    id2lin = dict(zip(dm_achs, dm_obs["OncotreeLineage"].to_list()))
 
     x0 = np.load(data_dir / "x0_human.npz", allow_pickle=True)
     x0_achs = [str(s) for s in x0["ids"]]
 
-    # Unified living cell-line axis: DepMap 26q1 union x0_human (ordered deterministically)
     ach_set = sorted(set(dm_achs) | set(x0_achs))
     ach2r = {a: i for i, a in enumerate(ach_set)}
     n_cl = len(ach_set)
+    lins = np.array([str(id2lin.get(a, "UNK")) for a in ach_set])
 
-    # Strict DepMap-only context map (prevents alias collisions)
     for mid, stripped, cname in dm_obs.select("ModelID", "StrippedCellLineName", "CellLineName").iter_rows():
         r = ach2r.get(str(mid))
         if r is None:
@@ -374,7 +664,6 @@ def _build_human_groups(
         for k in filter(None, [str(mid).upper(), str(stripped or "").upper(), _clean_ctx_key(cname)]):
             ctx_map[k] = r
 
-    # Secondary ID maps strictly for loading ProCan / Gygi / RRBS onto ACH IDs
     sidm2ach: dict[str, str] = {}
     ccle2ach: dict[str, str] = {}
     name2ach: dict[str, str] = {k: ach_set[v] for k, v in ctx_map.items()}
@@ -416,14 +705,14 @@ def _build_human_groups(
         aligned = _align_matrix_to_genes(sub, src_genes, g2i, n_g)
         vs, dm = _robust_std_and_dev(aligned, binary=binary)
         dst_arr = np.array(rows_dst, dtype=np.int64)
+        # Keep un-residualized val_std for exact target context c*; lineage-residualize dev_med for cliff comparisons.
+        dm_lin = _lineage_residualize(dm.astype(np.float32), lins[dst_arr]) if not binary else dm.astype(np.float32)
         cl_val[dst_arr, :, slot_pos] = vs
-        cl_dev[dst_arr, :, slot_pos] = dm
+        cl_dev[dst_arr, :, slot_pos] = np.clip(dm_lin, -6.0, 6.0).astype(np.float16)
 
-    # Slot 0: x0 mRNA, Slot 3: x0 copy number
     _place_slot(0, x0_achs, [str(s) for s in x0["expression_genes"]], x0["expression_values"].astype(np.float32))
     _place_slot(3, x0_achs, [str(s) for s in x0["copy_number_genes"]], x0["copy_number_values"].astype(np.float32))
 
-    # Slot 1: ProCan mass-spec proteomics
     pro_path = omics_dir / "ProCan_protein_8498.txt"
     if pro_path.exists():
         up2gene: dict[str, str] = {}
@@ -460,12 +749,12 @@ def _build_human_groups(
         if ach_rows:
             p_achs = sorted(ach_rows)
             M_pro = np.empty((len(p_achs), len(p_genes)), dtype=np.float32)
-            with np.errstate(all="ignore"):
+            with warnings.catch_warnings(), np.errstate(all="ignore"):
+                warnings.simplefilter("ignore", RuntimeWarning)
                 for i, a in enumerate(p_achs):
                     M_pro[i] = ach_rows[a][0] if len(ach_rows[a]) == 1 else np.nanmean(np.vstack(ach_rows[a]), axis=0)
             _place_slot(1, p_achs, p_genes, M_pro)
 
-    # Slot 2: Gygi mass-spec proteomics
     gygi_path = omics_dir / "Gygi_protein_quant.csv.gz"
     if gygi_path.exists():
         with gzip.open(gygi_path, "rt") as fh:
@@ -500,25 +789,22 @@ def _build_human_groups(
                 if gene_acc:
                     g_list = sorted(gene_acc)
                     M_gygi = np.empty((len(s_achs), len(g_list)), dtype=np.float32)
-                    with np.errstate(all="ignore"):
+                    with warnings.catch_warnings(), np.errstate(all="ignore"):
+                        warnings.simplefilter("ignore", RuntimeWarning)
                         for j, g in enumerate(g_list):
                             M_gygi[:, j] = gene_acc[g][0] if len(gene_acc[g]) == 1 else np.nanmean(np.vstack(gene_acc[g]), axis=0)
                     _place_slot(2, s_achs, g_list, M_gygi)
 
-    # Slots 4 & 5: CCLE somatic inact and homdel_abs
     ccle_dir = data_dir / "evo/ccle_depmap"
     if (ccle_dir / "inact.npz").exists():
         cu = pl.read_parquet(ccle_dir / "units.parquet")["unit"].to_list()
         cg = pl.read_parquet(ccle_dir / "genes.parquet")["gene"].to_list()
-        M_in = sp.load_npz(ccle_dir / "inact.npz").toarray().astype(np.float32)
-        _place_slot(4, [str(u) for u in cu], [str(g) for g in cg], M_in, binary=True)
+        _place_slot(4, [str(u) for u in cu], [str(g) for g in cg], sp.load_npz(ccle_dir / "inact.npz").toarray().astype(np.float32), binary=True)
     if (ccle_dir / "homdel_abs.npz").exists():
         cu = pl.read_parquet(ccle_dir / "units.parquet")["unit"].to_list()
         cg = pl.read_parquet(ccle_dir / "genes.parquet")["gene"].to_list()
-        M_hd = sp.load_npz(ccle_dir / "homdel_abs.npz").toarray().astype(np.float32)
-        _place_slot(5, [str(u) for u in cu], [str(g) for g in cg], M_hd, binary=True)
+        _place_slot(5, [str(u) for u in cu], [str(g) for g in cg], sp.load_npz(ccle_dir / "homdel_abs.npz").toarray().astype(np.float32), binary=True)
 
-    # Slot 6: CCLE RRBS promoter methylation
     rrbs_path = omics_dir / "CCLE_RRBS_TSS1kb.txt.gz"
     if rrbs_path.exists():
         with gzip.open(rrbs_path, "rt") as fh:
@@ -551,114 +837,230 @@ def _build_human_groups(
                     g_rows[g] = vec
                 if g_rows:
                     g_list = sorted(g_rows)
-                    M_rrbs = np.stack([g_rows[g] for g in g_list], axis=1)
-                    _place_slot(6, r_achs, g_list, M_rrbs)
+                    _place_slot(6, r_achs, g_list, np.stack([g_rows[g] for g in g_list], axis=1))
 
-    # Slot 7: DepMap 26q1 CRISPR-KO (Chronos)
-    X_dm = np.load(data_dir / "outcomes/depmap_26q1/X.npy").astype(np.float32)
-    _place_slot(7, dm_achs, dm_var["gene"].to_list(), X_dm)
-
-    # Slot 8: DepMap 24q4 dependency probability (negated so lower = more lethal, matching Chronos sign)
+    _place_slot(7, dm_achs, dm_var["gene"].to_list(), np.load(data_dir / "outcomes/depmap_26q1/X.npy").astype(np.float32))
     obs24 = pl.read_parquet(data_dir / "outcomes/depmap_24q4/obs.parquet")
     var24 = pl.read_parquet(data_dir / "outcomes/depmap_24q4/var.parquet")
-    X24 = -np.load(data_dir / "outcomes/depmap_24q4/layer_dependency.npy").astype(np.float32)
-    _place_slot(8, obs24["ModelID"].to_list(), var24["gene"].to_list(), X24)
-
-    # Slot 9: ProjectScore Sanger CRISPR-KO
+    _place_slot(8, obs24["ModelID"].to_list(), var24["gene"].to_list(), -np.load(data_dir / "outcomes/depmap_24q4/layer_dependency.npy").astype(np.float32))
     obsp = pl.read_parquet(data_dir / "outcomes/projectscore/obs.parquet")
     varp = pl.read_parquet(data_dir / "outcomes/projectscore/var.parquet")
-    Xp = np.load(data_dir / "outcomes/projectscore/X.npy").astype(np.float32)
-    _place_slot(9, obsp["ModelID"].to_list(), varp["gene"].to_list(), Xp)
-
-    # Slot 10: DEMETER2 RNAi partial KD (delta = -0.5)
+    _place_slot(9, obsp["ModelID"].to_list(), varp["gene"].to_list(), np.load(data_dir / "outcomes/projectscore/X.npy").astype(np.float32))
     obsd = pl.read_parquet(data_dir / "outcomes/demeter2/obs.parquet")
     vard = pl.read_parquet(data_dir / "outcomes/demeter2/var.parquet")
-    Xd = np.load(data_dir / "outcomes/demeter2/X.npy").astype(np.float32)
-    _place_slot(10, obsd["ModelID"].to_list(), vard["gene"].to_list(), Xd)
+    _place_slot(10, obsd["ModelID"].to_list(), vard["gene"].to_list(), np.load(data_dir / "outcomes/demeter2/X.npy").astype(np.float32))
 
-    groups.append(BgGroup("human_cell_lines", cl_slots, cl_val, cl_dev, ach_set))
+    # --- Disjoint 48-mode eigen-backgrounds (used during cache build for co-essential wing neighbor indexing) ---
+    n_eig_build = 48
+    n_cl_eig = 30
+    E_lin = np.nan_to_num(cl_dev[:, :, 0].astype(np.float32), nan=0.0)
+    D_lin = np.nan_to_num(cl_dev[:, :, 7].astype(np.float32), nan=0.0)
+    g_ok = (np.isfinite(cl_dev[:, :, 0]).sum(0) > 200) & (np.isfinite(cl_dev[:, :, 7]).sum(0) > 200)
+    M_joint = np.concatenate([E_lin[:, g_ok], D_lin[:, g_ok]], axis=1)
+    _, evecs = np.linalg.eigh(M_joint @ M_joint.T)
+    drop_pc = 5
+    U_cl = evecs[:, -(n_cl_eig + drop_pc) : -drop_pc][:, ::-1]  # (n_cl, 30) orthonormal
 
-    # --- Group 1: Replogle K562 + RPE1 Perturb-seq (top 384 highest-signal perturbations, slot 11) ---
+    eigen_val = np.full((n_eig_build, n_g, N_SLOTS), np.nan, dtype=np.float16)
+    for si in range(len(cl_slots)):
+        arr = cl_dev[:, :, si].astype(np.float32)
+        obs_g = np.isfinite(arr).sum(axis=0) >= 10
+        if not obs_g.any():
+            continue
+        af = np.nan_to_num(arr, nan=0.0)
+        proj = U_cl.T @ af  # (30, n_g)
+        norms = np.maximum(np.linalg.norm(proj, axis=0, keepdims=True), 1e-6)
+        proj_n = np.clip(proj * (np.sqrt(float(n_cl_eig)) / norms), -6.0, 6.0)
+        eigen_val[:n_cl_eig, obs_g, si] = proj_n[:, obs_g].astype(np.float16)
+
+    # --- Full-corpus pairwise edge lookup stores (zero lossy compression, exact 1,216-line inner products) ---
+    slot_vecs: dict[int, np.ndarray] = {}
+    slot_obs: dict[int, np.ndarray] = {}
+    slot_corr: dict[int, np.ndarray] = {}
+    for si, sid in enumerate(cl_slots):
+        v_s, o_s = _centered_unit_rows(cl_dev[:, :, si].astype(np.float32), max_dim=1500)
+        slot_vecs[sid] = v_s
+        slot_obs[sid] = o_s
+
+    # Precompute compact aligned (N_g, N_cl) matrices for exact cross-modal physical capacity cliffs (all 1,216 lines)
+    def _aligned_norm_t(slot_pos: int) -> np.ndarray:
+        arr = np.nan_to_num(cl_dev[:, :, slot_pos].astype(np.float32), nan=0.0)
+        nrm = np.maximum(np.linalg.norm(arr, axis=0, keepdims=True), 1e-6)
+        return np.ascontiguousarray((arr / nrm).T.astype(np.float16))  # (N_g, n_cl)
+
+    def _aligned_tail_t(slot_pos: int, *, upper: bool = False) -> np.ndarray:
+        arr = np.nan_to_num(cl_dev[:, :, slot_pos].astype(np.float32), nan=0.0)
+        w = np.maximum(arr - 1.0, 0.0) if upper else np.maximum(-arr - 1.0, 0.0)
+        cnt = np.maximum(w.sum(axis=0, keepdims=True), 1.0)
+        return np.ascontiguousarray((w / cnt).T.astype(np.float16))  # (N_g, n_cl)
+
+    inact_bin = (
+        np.where(np.isfinite(cl_val[:, :, 4]) & (cl_val[:, :, 4] > 0.5), 1.0, 0.0)
+        + np.where(np.isfinite(cl_val[:, :, 5]) & (cl_val[:, :, 5] > 0.5), 1.0, 0.0)
+    ).clip(0.0, 1.0).astype(np.float32)
+    inact_w = inact_bin / np.maximum(inact_bin.sum(axis=0, keepdims=True), 1.0)
+
+    cliff_mats: dict[str, np.ndarray] = {
+        "mrna_n": _aligned_norm_t(0),
+        "mrna_lo": _aligned_tail_t(0, upper=False),
+        "mrna_hi": _aligned_tail_t(0, upper=True),
+        "pro_n": _aligned_norm_t(1),
+        "pro_lo": _aligned_tail_t(1, upper=False),
+        "cn_n": _aligned_norm_t(3),
+        "cn_lo": _aligned_tail_t(3, upper=False),
+        "inact_w": np.ascontiguousarray(inact_w.T.astype(np.float16)),
+        "dep26_n": _aligned_norm_t(7),
+        "dep26_d": np.ascontiguousarray(np.nan_to_num(cl_dev[:, :, 7].astype(np.float32), nan=0.0).T.astype(np.float16)),
+        "proj_n": _aligned_norm_t(9),
+        "dem_n": _aligned_norm_t(10),
+        "dem_d": np.ascontiguousarray(np.nan_to_num(cl_dev[:, :, 10].astype(np.float32), nan=0.0).T.astype(np.float16)),
+    }
+
+    # [30:38]: Replogle K562 GWPS perturbation-side recoil (11,258 knocked-down genes -> slot 11)
+    # [38:42]: Replogle K562 GWPS measured-gene transcriptional response (8,248 measured genes -> slot 0)
+    direct_pert: DirectPertMatrix | None = None
     rep_dir = data_dir / "outcomes/replogle2022_k562_gwps"
     if (rep_dir / "X.npy").exists():
-        Xr = np.load(rep_dir / "X.npy", mmap_mode="r")
+        Xr = np.load(rep_dir / "X.npy").astype(np.float32)
+        obs_r = pl.read_parquet(rep_dir / "obs.parquet")
         vr = pl.read_parquet(rep_dir / "var.parquet")["gene"].to_list()
-        obsr = pl.read_parquet(rep_dir / "obs.parquet")["pert"].to_list()
-        # Deterministic top-384 highest L2-energy perturbations (strongest cellular recoil)
-        energies = np.nanmean(np.square(np.asarray(Xr, dtype=np.float32)), axis=1)
-        top_r = np.sort(np.argpartition(energies, -min(384, len(energies)))[-min(384, len(energies)) :])
-        al = _align_matrix_to_genes(np.asarray(Xr[top_r], dtype=np.float32), vr, g2i, n_g)
-        vs, dm = _robust_std_and_dev(al)
-        groups.append(BgGroup("human_replogle", (11,), vs[:, :, None], dm[:, :, None], [f"rep:{obsr[i]}" for i in top_r]))
+        if "gene_a" in obs_r.columns:
+            obs_g = obs_r["gene_a"].to_list()
+            al_pert = _align_perturbation_rows_to_genes(Xr, obs_g, g2i, n_g)
+            ev_rp, _ = _eigen_project_matrix(al_pert, 8, drop_top=2)
+            eigen_val[30:38, :, 11] = ev_rp
+            v_rp, o_rp = _centered_unit_rows(al_pert, max_dim=1500, drop_top=2)
+            slot_vecs[11] = v_rp
+            slot_obs[11] = o_rp
+            direct_pert = _build_direct_pert_matrix(Xr, obs_g, vr, g2i, n_g)
+        al_resp = _align_matrix_to_genes(Xr, vr, g2i, n_g)
+        ev_rr, _ = _eigen_project_matrix(al_resp, 4, drop_top=2)
+        eigen_val[38:42, :, 0] = ev_rr
 
-    # --- Group 2: Human evolutionary loss branches (slot 12) ---
+    # [42:48]: Human eukaryota phylogenetic loss (736 branches -> slot 12)
     evo_dir = data_dir / "evo/loss_human_eukaryota"
     if (evo_dir / "loss.npz").exists():
         M_ev = sp.load_npz(evo_dir / "loss.npz").toarray().astype(np.float32)
         eg = pl.read_parquet(evo_dir / "genes.parquet")["gene"].to_list()
-        eu = pl.read_parquet(evo_dir / "units.parquet")["unit"].to_list()
-        # Keep top 256 informative branches with moderate loss count
-        cnts = (M_ev > 0).sum(axis=1)
-        keep = np.flatnonzero((cnts >= 20) & (cnts <= int(0.8 * M_ev.shape[1])))
-        if len(keep) > 256:
-            keep = keep[np.linspace(0, len(keep) - 1, 256, dtype=np.int64)]
-        if len(keep):
-            al = _align_matrix_to_genes(M_ev[keep], [str(g) for g in eg], g2i, n_g)
-            vs, dm = _robust_std_and_dev(al, binary=True)
-            groups.append(BgGroup("human_evo_loss", (12,), vs[:, :, None], dm[:, :, None], [f"evo:{eu[i]}" for i in keep]))
+        al_e = _align_matrix_to_genes(M_ev, [str(g) for g in eg], g2i, n_g)
+        ev_e, _ = _eigen_project_matrix(al_e, 6, drop_top=1)
+        eigen_val[42:48, :, 12] = ev_e
+        v_ev, o_ev = _centered_unit_rows(al_e, max_dim=1500)
+        slot_vecs[12] = v_ev
+        slot_obs[12] = o_ev
 
-    # Co-variation matrix for human local wing neighbors: DepMap 26q1 (slot 7) + x0 mRNA (slot 0)
+    groups = [BgGroup("human_cell_lines", cl_slots, cl_val, cl_dev, ach_set)]
     cov_src = np.concatenate(
         [
-            np.nan_to_num(cl_dev[:, :, 7].astype(np.float32), nan=0.0).T,
-            0.5 * np.nan_to_num(cl_dev[:, :, 0].astype(np.float32), nan=0.0).T,
+            np.nan_to_num(eigen_val[:n_cl_eig, :, 7].astype(np.float32), nan=0.0).T,
+            0.5 * np.nan_to_num(eigen_val[:n_cl_eig, :, 0].astype(np.float32), nan=0.0).T,
+            0.7 * np.nan_to_num(eigen_val[30:38, :, 11].astype(np.float32), nan=0.0).T,
         ],
         axis=1,
     )
-    return groups, ctx_map, cov_src
+    return (
+        groups,
+        ctx_map,
+        cov_src,
+        np.ascontiguousarray(eigen_val.transpose(1, 0, 2)),
+        slot_vecs,
+        slot_obs,
+        slot_corr,
+        cliff_mats,
+        direct_pert,
+    )
 
 
 def _build_nonhuman_groups(
     species: str, genes: list[str], g2i: dict[str, int], data_dir: Path
-) -> tuple[list[BgGroup], dict[str, int], np.ndarray]:
-    """Build monomodal background groups for nonhuman species."""
+) -> tuple[
+    list[BgGroup],
+    dict[str, int],
+    np.ndarray,
+    np.ndarray,
+    dict[int, np.ndarray],
+    dict[int, np.ndarray],
+    dict[int, np.ndarray],
+    dict[str, np.ndarray],
+    DirectPertMatrix | None,
+]:
+    """Build raw background groups, disjoint eigen-bgs, and exact full-corpus pairwise stores."""
     n_g = len(genes)
     groups: list[BgGroup] = []
     ctx_map: dict[str, int] = {}
     cov_parts: list[np.ndarray] = []
+    n_eig_build = 48
+    eigen_val = np.full((n_eig_build, n_g, N_SLOTS), np.nan, dtype=np.float16)
+    slot_vecs: dict[int, np.ndarray] = {}
+    slot_obs: dict[int, np.ndarray] = {}
+    slot_corr: dict[int, np.ndarray] = {}
+    cliff_mats: dict[str, np.ndarray] = {}
+    direct_pert: DirectPertMatrix | None = None
 
-    def _add_outcome_npy(
+    def _register_pair_slot(sid: int, mat: np.ndarray) -> None:
+        if mat.shape[0] > 1500 and n_g <= 7000:
+            c_mat, o_s = _exact_corr_matrix(mat)
+            slot_corr[sid] = c_mat
+            slot_obs[sid] = o_s
+        else:
+            v_s, o_s = _centered_unit_rows(mat, max_dim=1500)
+            slot_vecs[sid] = v_s
+            slot_obs[sid] = o_s
+
+    def _add_outcome_full(
         name: str,
         rel_dir: str,
         slot: int,
-        max_rows: int = 512,
+        eig_slice: slice | None,
+        *,
+        pert_eig_slice: slice | None = None,
+        pert_slot: int = 11,
+        build_direct: bool = False,
+        max_raw_rows: int = 256,
         ctx_col: str | None = None,
-        binary: bool = False,
+        drop_top: int = 1,
     ) -> None:
+        nonlocal direct_pert
         p = data_dir / "outcomes" / rel_dir
         if not (p / "X.npy").exists():
             return
-        X = np.load(p / "X.npy", mmap_mode="r")
+        X_full = np.load(p / "X.npy").astype(np.float32)
         var = pl.read_parquet(p / "var.parquet")["gene"].to_list()
         obs = pl.read_parquet(p / "obs.parquet")
-        n_r = X.shape[0]
-        if n_r > max_rows:
-            # Deterministic selection by highest finite variance across genes
-            Xf = np.asarray(X, dtype=np.float32)
-            with np.errstate(all="ignore"):
-                score = np.nanvar(Xf, axis=1) * np.isfinite(Xf).mean(axis=1)
-            score = np.nan_to_num(score, nan=-1.0)
-            keep = np.sort(np.argpartition(score, -max_rows)[-max_rows:])
-            sub = Xf[keep]
+        al_full = _align_matrix_to_genes(X_full, [str(g) for g in var], g2i, n_g)
+        _register_pair_slot(slot, al_full)
+
+        # Compress measured-gene side (columns=var) into disjoint eigen_val[eig_slice, :, slot]
+        if eig_slice is not None:
+            k_sl = (eig_slice.stop or n_eig_build) - (eig_slice.start or 0)
+            ev, _ = _eigen_project_matrix(al_full, k_sl, drop_top=drop_top)
+            eigen_val[eig_slice, :, slot] = ev
+            cov_parts.append(np.nan_to_num(ev.astype(np.float32), nan=0.0).T)
+
+        # Compress perturbation-recoil side (rows=obs["gene_a"]) into disjoint eigen_val[pert_eig_slice, :, pert_slot]
+        if pert_eig_slice is not None and "gene_a" in obs.columns:
+            obs_g = obs["gene_a"].to_list()
+            k_p = (pert_eig_slice.stop or n_eig_build) - (pert_eig_slice.start or 0)
+            al_pert = _align_perturbation_rows_to_genes(X_full, obs_g, g2i, n_g)
+            _register_pair_slot(pert_slot, al_pert)
+            ev_p, _ = _eigen_project_matrix(al_pert, k_p, drop_top=drop_top)
+            eigen_val[pert_eig_slice, :, pert_slot] = ev_p
+            cov_parts.append(np.nan_to_num(ev_p.astype(np.float32), nan=0.0).T)
+            if build_direct and direct_pert is None:
+                direct_pert = _build_direct_pert_matrix(X_full, obs_g, var, g2i, n_g)
+
+        # Keep top raw rows for cliff-edge / target context matching
+        n_r = al_full.shape[0]
+        if n_r > max_raw_rows:
+            with warnings.catch_warnings(), np.errstate(all="ignore"):
+                warnings.simplefilter("ignore", RuntimeWarning)
+                sc = np.nanvar(al_full, axis=1) * np.isfinite(al_full).mean(axis=1)
+            sc = np.nan_to_num(sc, nan=-1.0)
+            keep = np.sort(np.argpartition(sc, -max_raw_rows)[-max_raw_rows:])
         else:
             keep = np.arange(n_r, dtype=np.int64)
-            sub = np.asarray(X, dtype=np.float32)
-        al = _align_matrix_to_genes(sub, [str(g) for g in var], g2i, n_g)
-        vs, dm = _robust_std_and_dev(al, binary=binary)
-        if ctx_col and ctx_col in obs.columns:
-            names = [str(obs[ctx_col][int(i)]) for i in keep]
-        else:
-            names = [f"{name}:{int(i)}" for i in keep]
+        vs, dm = _robust_std_and_dev(al_full[keep])
+        names = [str(obs[ctx_col][int(i)]) for i in keep] if (ctx_col and ctx_col in obs.columns) else [f"{name}:{int(i)}" for i in keep]
         offset = sum(g.val_std.shape[0] for g in groups)
         if ctx_col:
             for li, nm in enumerate(names):
@@ -666,10 +1068,8 @@ def _build_nonhuman_groups(
                 if k and k not in ctx_map:
                     ctx_map[k] = offset + li
         groups.append(BgGroup(name, (slot,), vs[:, :, None], dm[:, :, None], names))
-        if slot in (0, 1, 7, 8, 10, 11):
-            cov_parts.append(np.nan_to_num(dm.astype(np.float32), nan=0.0).T)
 
-    def _add_evo_npz(name: str, rel_dir: str, npz_file: str, max_rows: int = 384) -> None:
+    def _add_evo_full(name: str, rel_dir: str, npz_file: str, eig_slice: slice | None, max_raw_rows: int = 256) -> None:
         p = data_dir / "evo" / rel_dir
         fp = p / npz_file
         if not fp.exists():
@@ -677,30 +1077,42 @@ def _build_nonhuman_groups(
         M = sp.load_npz(fp).toarray().astype(np.float32)
         eg = pl.read_parquet(p / "genes.parquet")
         gcol = "gene" if "gene" in eg.columns else eg.columns[0]
+        al_full = _align_matrix_to_genes(M, [str(g) for g in eg[gcol].to_list()], g2i, n_g)
+        if 12 not in slot_vecs and 12 not in slot_corr:
+            _register_pair_slot(12, al_full)
+
+        if eig_slice is not None:
+            k_sl = (eig_slice.stop or n_eig_build) - (eig_slice.start or 0)
+            ev, _ = _eigen_project_matrix(al_full, k_sl, drop_top=1)
+            eigen_val[eig_slice, :, 12] = ev
+            cov_parts.append(0.5 * np.nan_to_num(ev.astype(np.float32), nan=0.0).T)
+
         cnts = (M > 0).sum(axis=1)
         keep = np.flatnonzero((cnts >= 10) & (cnts <= int(0.85 * M.shape[1])))
-        if len(keep) > max_rows:
-            keep = keep[np.linspace(0, len(keep) - 1, max_rows, dtype=np.int64)]
-        if not len(keep):
-            return
-        al = _align_matrix_to_genes(M[keep], [str(g) for g in eg[gcol].to_list()], g2i, n_g)
-        vs, dm = _robust_std_and_dev(al, binary=True)
-        groups.append(BgGroup(name, (12,), vs[:, :, None], dm[:, :, None], [f"{name}:{int(i)}" for i in keep]))
-        cov_parts.append(0.5 * np.nan_to_num(dm.astype(np.float32), nan=0.0).T)
+        if len(keep) > max_raw_rows:
+            keep = keep[np.linspace(0, len(keep) - 1, max_raw_rows, dtype=np.int64)]
+        if len(keep):
+            vs, dm = _robust_std_and_dev(al_full[keep], binary=True)
+            groups.append(BgGroup(name, (12,), vs[:, :, None], dm[:, :, None], [f"{name}:{int(i)}" for i in keep]))
 
     if species == "scer":
-        _add_outcome_npy("scer_yp_haphom", "yeastphenome_haphom", slot=7, max_rows=512)
-        _add_outcome_npy("scer_yp_het", "yeastphenome_het", slot=10, max_rows=384)
-        _add_outcome_npy("scer_hillenmeyer", "hillenmeyer2008_chemgen", slot=8, max_rows=256)
-        _add_outcome_npy("scer_kemmeren", "kemmeren2014_deleteome", slot=11, max_rows=384)
-        _add_evo_npz("scer_y1000", "y1000_scer", "absent.npz", max_rows=384)
+        _add_outcome_full("scer_yp_haphom", "yeastphenome_haphom", slot=7, eig_slice=slice(0, 14), max_raw_rows=256)
+        _add_outcome_full("scer_yp_het", "yeastphenome_het", slot=10, eig_slice=slice(14, 24), max_raw_rows=192)
+        _add_outcome_full("scer_hillenmeyer", "hillenmeyer2008_chemgen", slot=8, eig_slice=slice(24, 30), max_raw_rows=128)
+        _add_outcome_full(
+            "scer_kemmeren", "kemmeren2014_deleteome", slot=0, eig_slice=slice(36, 40),
+            pert_eig_slice=slice(30, 36), pert_slot=11, build_direct=True, max_raw_rows=192,
+        )
+        _add_evo_full("scer_y1000", "y1000_scer", "absent.npz", eig_slice=slice(40, 48), max_raw_rows=192)
     elif species == "spom":
-        _add_outcome_npy("spom_rodriguezlopez", "rodriguezlopez2023_phenomics", slot=7, max_rows=256, ctx_col="condition")
-        _add_outcome_npy("spom_kinase_del", "spom_kinase_deletions_nitrogen", slot=8, max_rows=256)
-        _add_outcome_npy("spom_proteome", "oeztuerk2022_pombe_proteome", slot=1, max_rows=512)
-        _add_evo_npz("spom_fungi", "fungi_spom", "absent.npz", max_rows=260)
+        _add_outcome_full("spom_rodriguezlopez", "rodriguezlopez2023_phenomics", slot=7, eig_slice=slice(0, 12), max_raw_rows=131, ctx_col="condition")
+        _add_outcome_full(
+            "spom_proteome", "oeztuerk2022_pombe_proteome", slot=1, eig_slice=slice(26, 34),
+            pert_eig_slice=slice(12, 26), pert_slot=11, build_direct=True, max_raw_rows=256,
+        )
+        _add_outcome_full("spom_kinase_del", "spom_kinase_deletions_nitrogen", slot=8, eig_slice=slice(34, 40), max_raw_rows=148)
+        _add_evo_full("spom_fungi", "fungi_spom", "absent.npz", eig_slice=slice(40, 48), max_raw_rows=256)
     elif species == "bsub":
-        # Single-gene GEM KO across growth media
         ko_p = data_dir / "outcomes/bsub_iyo844/ko.parquet"
         if ko_p.exists():
             df = pl.read_parquet(ko_p)
@@ -711,26 +1123,38 @@ def _build_nonhuman_groups(
                 gi = g2i.get(str(g))
                 if gi is not None and med in m2r and wt and wt > 0:
                     mat[m2r[med], gi] = float(gr) / float(wt)
+            _register_pair_slot(7, mat)
+            ev_b, _ = _eigen_project_matrix(mat, 8, drop_top=1)
+            eigen_val[40:48, :, 7] = ev_b
+            cov_parts.append(np.nan_to_num(ev_b.astype(np.float32), nan=0.0).T)
             vs, dm = _robust_std_and_dev(mat)
             groups.append(BgGroup("bsub_gem", (7,), vs[:, :, None], dm[:, :, None], [str(m) for m in media]))
-            cov_parts.append(np.nan_to_num(dm.astype(np.float32), nan=0.0).T)
-        _add_evo_npz("bsub_bacilli", "loss_bsub_bacilli", "loss.npz", max_rows=384)
-        _add_evo_npz("bsub_bacteria", "loss_bsub_bacteria", "loss.npz", max_rows=384)
+        _add_evo_full("bsub_bacteria", "loss_bsub_bacteria", "loss.npz", eig_slice=slice(0, 24), max_raw_rows=256)
+        _add_evo_full("bsub_bacilli", "loss_bsub_bacilli", "loss.npz", eig_slice=slice(24, 40), max_raw_rows=192)
     elif species == "cele":
-        _add_evo_npz("cele_metazoa", "loss_cele_metazoa", "loss.npz", max_rows=384)
-        _add_evo_npz("cele_euk", "loss_cele_eukaryota", "loss.npz", max_rows=256)
+        _add_evo_full("cele_metazoa", "loss_cele_metazoa", "loss.npz", eig_slice=slice(0, 48), max_raw_rows=256)
     elif species == "dmel":
-        _add_outcome_npy("dmel_orcs", "orcs_fly", slot=7, max_rows=64)
-        _add_evo_npz("dmel_metazoa", "loss_dmel_metazoa", "loss.npz", max_rows=384)
+        _add_outcome_full("dmel_orcs", "orcs_fly", slot=7, eig_slice=slice(0, 16), max_raw_rows=64)
+        _add_evo_full("dmel_metazoa", "loss_dmel_metazoa", "loss.npz", eig_slice=slice(16, 48), max_raw_rows=256)
     elif species == "mmus":
-        _add_outcome_npy("mmus_creeds", "creeds_mouse", slot=11, max_rows=384)
-        _add_evo_npz("mmus_mammalia", "loss_mmus_mammalia", "loss.npz", max_rows=384)
+        _add_outcome_full(
+            "mmus_creeds", "creeds_mouse", slot=0, eig_slice=slice(12, 24),
+            pert_eig_slice=slice(0, 12), pert_slot=11, build_direct=True, max_raw_rows=256,
+        )
+        _add_evo_full("mmus_mammalia", "loss_mmus_mammalia", "loss.npz", eig_slice=slice(24, 48), max_raw_rows=256)
 
-    if cov_parts:
-        cov_src = np.concatenate(cov_parts, axis=1)
-    else:
-        cov_src = np.zeros((n_g, 1), dtype=np.float32)
-    return groups, ctx_map, cov_src
+    cov_src = np.concatenate(cov_parts, axis=1) if cov_parts else np.zeros((n_g, 1), dtype=np.float32)
+    return (
+        groups,
+        ctx_map,
+        cov_src,
+        np.ascontiguousarray(eigen_val.transpose(1, 0, 2)),
+        slot_vecs,
+        slot_obs,
+        slot_corr,
+        cliff_mats,
+        direct_pert,
+    )
 
 
 def _compute_cliff_bg_indices(groups: list[BgGroup], n_g: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -741,8 +1165,6 @@ def _compute_cliff_bg_indices(groups: list[BgGroup], n_g: int) -> tuple[np.ndarr
     if total_bgs == 0:
         return low_bgs, high_bgs, np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.int32)
 
-    # Combine baseline-state deviation across all groups to rank cliff-edge backgrounds per gene.
-    # Lower score = stronger natural depletion / loss / silencing of gene g in background c.
     state_score = np.full((total_bgs, n_g), np.nan, dtype=np.float32)
     bg_obs_density = np.zeros(total_bgs, dtype=np.float32)
     mm_mask = np.zeros(total_bgs, dtype=bool)
@@ -751,16 +1173,13 @@ def _compute_cliff_bg_indices(groups: list[BgGroup], n_g: int) -> tuple[np.ndarr
     for grp in groups:
         nb = grp.val_std.shape[0]
         sl = slice(offset, offset + nb)
-        fin_any = np.isfinite(grp.dev_med)  # (nb, n_g, S)
+        fin_any = np.isfinite(grp.dev_med)
         bg_obs_density[sl] = fin_any.mean(axis=(1, 2))
         if len(grp.slots) >= 2:
             mm_mask[sl] = True
 
-        # Prefer intact/somatic/evo baseline slots; fallback to all slots in viability-only groups
         base_pos = [i for i, s in enumerate(grp.slots) if s in BASELINE_SLOTS]
         use_pos = base_pos if base_pos else list(range(len(grp.slots)))
-
-        # Invert binary loss slots (4, 5, 12) so loss=1 gives strongly negative score (lowest intact state!)
         acc = np.zeros((nb, n_g), dtype=np.float32)
         cnt = np.zeros((nb, n_g), dtype=np.float32)
         for pi in use_pos:
@@ -773,11 +1192,12 @@ def _compute_cliff_bg_indices(groups: list[BgGroup], n_g: int) -> tuple[np.ndarr
         state_score[sl] = np.where(cnt > 0, acc / np.maximum(cnt, 1.0), np.nan)
         offset += nb
 
-    # Compute top-16 lowest and top-8 highest backgrounds per gene in chunks
+    use_bg_mask = mm_mask if int(mm_mask.sum()) >= 32 else np.ones(total_bgs, dtype=bool)
+    state_score[~use_bg_mask, :] = np.nan
+
     for s in range(0, n_g, 2048):
         e = min(s + 2048, n_g)
-        block = state_score[:, s:e]  # (total_bgs, c)
-        # Lowest (natural depletion / silencing / loss)
+        block = state_score[:, s:e]
         lo_in = np.where(np.isfinite(block), block, 1e6)
         k_lo = min(16, total_bgs)
         idx_lo = np.argpartition(lo_in, k_lo - 1, axis=0)[:k_lo, :]
@@ -787,7 +1207,6 @@ def _compute_cliff_bg_indices(groups: list[BgGroup], n_g: int) -> tuple[np.ndarr
         top_vlo = np.take_along_axis(val_lo, ord_lo, axis=0)
         low_bgs[s:e, :k_lo] = np.where(top_vlo < 1e5, top_lo, -1).T
 
-        # Highest (natural amplification / high baseline)
         hi_in = np.where(np.isfinite(block), block, -1e6)
         k_hi = min(8, total_bgs)
         idx_hi = np.argpartition(hi_in, total_bgs - k_hi, axis=0)[-k_hi:, :]
@@ -811,11 +1230,17 @@ def _build_or_load_species(species: str, data_dir: Path, cache_dir: Path, rebuil
             BgGroup(g["name"], tuple(g["slots"]), g["val_std"], g["dev_med"], g["bg_keys"], g["offset"])
             for g in blob["groups"]
         ]
+        dp_blob = blob.get("direct_pert")
+        dp = DirectPertMatrix(dp_blob["mat"], dp_blob["obs_g2r"], dp_blob["var_g2c"]) if dp_blob is not None else None
         return SpeciesStore(
             species=species,
             genes=blob["genes"],
             g2i={g: i for i, g in enumerate(blob["genes"])},
             intr=blob["intr"],
+            esmc=blob["esmc"],
+            esmc_obs=blob["esmc_obs"],
+            af_vec=blob["af_vec"],
+            af_obs=blob["af_obs"],
             wing_intr=blob["wing_intr"],
             wing_cov=blob["wing_cov"],
             groups=groups,
@@ -826,15 +1251,25 @@ def _build_or_load_species(species: str, data_dir: Path, cache_dir: Path, rebuil
             high_bgs=blob["high_bgs"],
             rich_bgs=blob["rich_bgs"],
             multimodal_bgs=blob["multimodal_bgs"],
+            eigen_val=blob["eigen_val"],
+            slot_vecs=blob["slot_vecs"],
+            slot_obs=blob["slot_obs"],
+            slot_corr=blob["slot_corr"],
+            cliff_mats=blob["cliff_mats"],
+            direct_pert=dp,
         )
 
     genes = _canonical_species_genes(species, data_dir)
     g2i = {g: i for i, g in enumerate(genes)}
-    intr = _load_intrinsic_matrix(species, genes, g2i, data_dir)
+    intr, esmc, esmc_obs, af_vec, af_obs = _load_intrinsic_matrix(species, genes, g2i, data_dir)
     if species == "human":
-        groups, ctx_map, cov_src = _build_human_groups(genes, g2i, data_dir)
+        groups, ctx_map, cov_src, eigen_val, slot_vecs, slot_obs, slot_corr, cliff_mats, direct_pert = (
+            _build_human_groups(genes, g2i, data_dir)
+        )
     else:
-        groups, ctx_map, cov_src = _build_nonhuman_groups(species, genes, g2i, data_dir)
+        groups, ctx_map, cov_src, eigen_val, slot_vecs, slot_obs, slot_corr, cliff_mats, direct_pert = (
+            _build_nonhuman_groups(species, genes, g2i, data_dir)
+        )
 
     offset = 0
     bg_to_group_rows = []
@@ -845,13 +1280,22 @@ def _build_or_load_species(species: str, data_dir: Path, cache_dir: Path, rebuil
         offset += nb
     bg_to_group = np.concatenate(bg_to_group_rows, axis=0) if bg_to_group_rows else np.zeros((0, 2), dtype=np.int32)
 
-    wing_intr = _topk_cosine_neighbors(intr[:, :D_ESMC], k=8)
+    wing_intr = _topk_cosine_neighbors(esmc, k=8)
     wing_cov = _topk_cosine_neighbors(cov_src, k=8)
     low_bgs, high_bgs, rich_bgs, multimodal_bgs = _compute_cliff_bg_indices(groups, len(genes))
 
+    dp_blob = (
+        {"mat": direct_pert.mat, "obs_g2r": direct_pert.obs_g2r, "var_g2c": direct_pert.var_g2c}
+        if direct_pert is not None
+        else None
+    )
     blob = {
         "genes": genes,
         "intr": intr,
+        "esmc": esmc,
+        "esmc_obs": esmc_obs,
+        "af_vec": af_vec,
+        "af_obs": af_obs,
         "wing_intr": wing_intr,
         "wing_cov": wing_cov,
         "groups": [
@@ -872,6 +1316,12 @@ def _build_or_load_species(species: str, data_dir: Path, cache_dir: Path, rebuil
         "high_bgs": high_bgs,
         "rich_bgs": rich_bgs,
         "multimodal_bgs": multimodal_bgs,
+        "eigen_val": eigen_val,
+        "slot_vecs": slot_vecs,
+        "slot_obs": slot_obs,
+        "slot_corr": slot_corr,
+        "cliff_mats": cliff_mats,
+        "direct_pert": dp_blob,
     }
     torch.save(blob, cpath)
     return SpeciesStore(
@@ -879,6 +1329,10 @@ def _build_or_load_species(species: str, data_dir: Path, cache_dir: Path, rebuil
         genes=genes,
         g2i=g2i,
         intr=intr,
+        esmc=esmc,
+        esmc_obs=esmc_obs,
+        af_vec=af_vec,
+        af_obs=af_obs,
         wing_intr=wing_intr,
         wing_cov=wing_cov,
         groups=groups,
@@ -889,6 +1343,12 @@ def _build_or_load_species(species: str, data_dir: Path, cache_dir: Path, rebuil
         high_bgs=high_bgs,
         rich_bgs=rich_bgs,
         multimodal_bgs=multimodal_bgs,
+        eigen_val=eigen_val,
+        slot_vecs=slot_vecs,
+        slot_obs=slot_obs,
+        slot_corr=slot_corr,
+        cliff_mats=cliff_mats,
+        direct_pert=direct_pert,
     )
 
 
@@ -899,7 +1359,7 @@ def _deterministic_seed(species: str, ia: int, ib: int, target_bg: int, salt: in
 
 
 class MonomodalCorpus:
-    """Multi-species monomodal observation corpus and vectorized 281-token scene sampler."""
+    """Multi-species monomodal corpus assembling 277-token scenes with 48 full-corpus eigen-backgrounds."""
 
     def __init__(
         self,
@@ -912,7 +1372,6 @@ class MonomodalCorpus:
         self.stores: dict[str, SpeciesStore] = {
             sp: _build_or_load_species(sp, data_dir, cache_dir, rebuild=rebuild) for sp in species
         }
-        # Build ortholog lookup: (sp, gi) -> list of (other_sp, other_gi)
         self.orth: dict[tuple[str, int], list[tuple[str, int]]] = {}
         orth_df = load_orthologs()
         for spa, ga, spb, gb in orth_df.select("species_a", "gene_a", "species_b", "gene_b").iter_rows():
@@ -922,19 +1381,154 @@ class MonomodalCorpus:
                 if ia is not None and ib is not None:
                     self.orth.setdefault((spa, ia), []).append((spb, ib))
                     self.orth.setdefault((spb, ib), []).append((spa, ia))
-        # Sort ortholog links deterministically for canonical tie-breaking
         for k in self.orth:
             self.orth[k].sort()
+        # Compute Wainberg shrinkage-GLS whitened DepMap matrix on human (~1s, zero cache rebuild, zero SL labels!)
+        self.human_dep_gls: np.ndarray | None = None
+        if "human" in self.stores and self.stores["human"].groups:
+            h_dep = self.stores["human"].groups[0].dev_med[:, :, 7].astype(np.float32)  # (1216, N_g)
+            X = np.nan_to_num(h_dep, nan=0.0)
+            rsd = np.maximum(X.std(axis=1, keepdims=True), 1e-4)
+            Xn = X / rsd
+            cov = (Xn @ Xn.T) / float(max(X.shape[1], 1))
+            tr = float(np.trace(cov)) / float(cov.shape[0])
+            reg = 0.85 * cov + 0.15 * tr * np.eye(cov.shape[0], dtype=np.float32)
+            evals, evecs = np.linalg.eigh(reg)
+            inv_sqrt = 1.0 / np.sqrt(np.maximum(evals, 1e-5))
+            W = (evecs * inv_sqrt[None, :]) @ evecs.T
+            Xw = W @ Xn
+            nrm = np.maximum(np.linalg.norm(Xw, axis=0, keepdims=True), 1e-6)
+            self.human_dep_gls = np.ascontiguousarray((Xw / nrm).T.astype(np.float16))  # (N_g, 1216)
+
+        # Fill empty spom slot 0 (mRNA) from living cell-cycle expression at load time (<0.05s, zero cache rebuild)
+        spom_expr_p = data_dir / "features/expr_spom_cellcycle.parquet"
+        if "spom" in self.stores and 0 not in self.stores["spom"].slot_vecs and spom_expr_p.exists():
+            sst = self.stores["spom"]
+            edf = pl.read_parquet(spom_expr_p)
+            if "species" in edf.columns:
+                edf = edf.filter(pl.col("species") == "spom")
+            if len(edf) and "log2_ratio" in edf.columns:
+                arr = np.nan_to_num(edf["log2_ratio"].to_numpy().astype(np.float32), nan=0.0)
+                arr = arr - arr.mean(axis=1, keepdims=True)
+                nrm = np.linalg.norm(arr, axis=1, keepdims=True)
+                ok_r = nrm[:, 0] > 1e-6
+                arr_n = np.where(ok_r[:, None], arr / np.maximum(nrm, 1e-6), 0.0)
+                s_vec = np.zeros((len(sst.genes), arr.shape[1]), dtype=np.float16)
+                s_obs = np.zeros(len(sst.genes), dtype=bool)
+                for ri, gid in enumerate(edf["gene_id"].to_list()):
+                    gi = sst.g2i.get(str(gid))
+                    if gi is not None and ok_r[ri]:
+                        s_vec[gi] = arr_n[ri].astype(np.float16)
+                        s_obs[gi] = True
+                sst.slot_vecs[0] = np.ascontiguousarray(s_vec)
+                sst.slot_obs[0] = s_obs
+
+        # Precompute top-8 ESMC neighbor cosines once at load (<0.05s, zero cache rebuild) for fast 3rd-paralog isolation
+        self.wing_intr_sim: dict[str, np.ndarray] = {}
+        for sp_name, store in self.stores.items():
+            e_mat = store.esmc.astype(np.float32)
+            nbs = store.wing_intr
+            ok_nb = store.esmc_obs[:, None] & (nbs >= 0)
+            sims = np.zeros(nbs.shape, dtype=np.float32)
+            for k in range(nbs.shape[1]):
+                m = ok_nb[:, k]
+                if m.any():
+                    sims[m, k] = np.clip((e_mat[m] * e_mat[nbs[m, k]]).sum(axis=-1), -1.0, 1.0)
+            self.wing_intr_sim[sp_name] = np.ascontiguousarray(sims.astype(np.float16))
+
+        # Unsupervised per-species unit-variance standardization of continuous EDGE features (zero SL labels!)
+        self.edge_mu: dict[str, np.ndarray] = {}
+        self.edge_sd: dict[str, np.ndarray] = {}
+        self._fit_edge_scalers()
+
+    def _fit_edge_scalers(self, n_sample: int = 4096) -> None:
+        """Fit per-species (mu, sd) on random monomodal gene pairs so 0.02-std cliffs and 1.0-std devs share O(1) scale."""
+        rng = np.random.default_rng(12345)
+        for sp_name, store in self.stores.items():
+            n_g = len(store.genes)
+            mu = np.zeros(D_EDGE, dtype=np.float32)
+            sd = np.ones(D_EDGE, dtype=np.float32)
+            if n_g >= 8:
+                n_s = min(n_sample, max(512, n_g))
+                ia = rng.integers(0, n_g, size=n_s, dtype=np.int32)
+                ib = rng.integers(0, n_g, size=n_s, dtype=np.int32)
+                ib = np.where(ib == ia, (ia + 1) % n_g, ib)
+                # Build dummy 4-gene tuples [ia, ib, -1, -1] and compute edge 0 = (ia, ib) vectorized
+                gids_b = np.full((n_s, N_GENES), -1, dtype=np.int32)
+                gids_b[:, 0] = ia
+                gids_b[:, 1] = ib
+                tbg_b = np.full(n_s, -1, dtype=np.int32)
+                if len(store.multimodal_bgs) > 0:
+                    tbg_b = rng.choice(store.multimodal_bgs, size=n_s, replace=True).astype(np.int32)
+                val_b = np.zeros((n_s, N_GENES, 1, N_SLOTS), dtype=np.float32)
+                dev_b = np.zeros((n_s, N_GENES, 1, N_SLOTS), dtype=np.float32)
+                obs_b = np.zeros((n_s, N_GENES, 1, N_SLOTS), dtype=bool)
+                if store.n_bgs > 0 and (tbg_b >= 0).any():
+                    valid_t = np.flatnonzero(tbg_b >= 0)
+                    g_map = store.bg_to_group[tbg_b[valid_t]]
+                    for grp_i in np.unique(g_map[:, 0]):
+                        m = g_map[:, 0] == grp_i
+                        r_pos = valid_t[m]
+                        b_loc = g_map[m, 1]
+                        grp = store.groups[int(grp_i)]
+                        for g_col in (0, 1):
+                            g_idx = gids_b[r_pos, g_col]
+                            v_s = grp.val_std[b_loc, g_idx].astype(np.float32)
+                            d_s = grp.dev_med[b_loc, g_idx].astype(np.float32)
+                            f_s = np.isfinite(v_s) & np.isfinite(d_s)
+                            for si, gslot in enumerate(grp.slots):
+                                val_b[r_pos, g_col, 0, gslot] = np.where(f_s[:, si], v_s[:, si], 0.0)
+                                dev_b[r_pos, g_col, 0, gslot] = np.where(f_s[:, si], d_s[:, si], 0.0)
+                                obs_b[r_pos, g_col, 0, gslot] = f_s[:, si]
+                orth_b = None
+                if sp_name != "human" and "human" in self.stores:
+                    orth_b = np.full((n_s, N_GENES), -1, dtype=np.int32)
+                    for r in range(n_s):
+                        for gc in (0, 1):
+                            for osp, ogi in self.orth.get((sp_name, int(gids_b[r, gc])), ()):
+                                if osp == "human":
+                                    orth_b[r, gc] = ogi
+                                    break
+                e_raw = self._compute_edges_species_batch(
+                    store, gids_b, tbg_b, val_b, dev_b, obs_b, orth_b, standardize=False
+                )[:, 0, :]  # (n_s, 64)
+                for d in range(D_EDGE):
+                    if not EDGE_CONT_MASK[d]:
+                        continue
+                    col = e_raw[:, d]
+                    nz = np.abs(col) > 1e-7
+                    if int(nz.sum()) >= 32:
+                        c_use = col[nz]
+                        s_v = float(np.std(c_use))
+                        if s_v > 1e-4:
+                            mu[d] = float(np.mean(c_use))
+                            sd[d] = s_v
+            self.edge_mu[sp_name] = mu
+            self.edge_sd[sp_name] = sd
+
+    def resolve_target_bg(self, species: str, context: str) -> int:
+        store = self.stores.get(species)
+        if store is None or not context:
+            return -1
+        ck = _clean_ctx_key(context)
+        tbg = store.ctx_map.get(str(context).upper(), store.ctx_map.get(ck, -1))
+        if tbg < 0 and "|" in str(context):
+            for part in str(context).split("|"):
+                tbg = store.ctx_map.get(part.strip().upper(), store.ctx_map.get(_clean_ctx_key(part), -1))
+                if tbg >= 0:
+                    break
+        return tbg
 
     def _gather_scene(
         self,
         store: SpeciesStore,
-        gene_ids: np.ndarray,   # (8,) int32 (-1 = padding/unobserved)
-        bg_ids: np.ndarray,     # (32,) int32 (-1 = unobserved)
+        gene_ids: np.ndarray,      # (4,) int32
+        raw_bg_ids: np.ndarray,    # (16,) int32: [target_bg, ref_1..ref_15]
         *,
-        orth_bgs: list[tuple[str, int, np.ndarray]] | None = None,
+        orth_human_g: np.ndarray | None = None,  # (4,) mapped human gene_ids for cross-species transfer
+        eigen_perm: np.ndarray | None = None,    # optional permutation of 48 eigen-bgs
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Gather (intr[8,1185], val[8,32,13], dev[8,32,13], obs[8,32,13]) for one scene."""
+        """Gather (intr[4,1185], val[4,64,13], dev[4,64,13], obs[4,64,13])."""
         intr = np.zeros((N_GENES, D_INTR), dtype=np.float32)
         valid_g = gene_ids >= 0
         if valid_g.any():
@@ -944,52 +1538,49 @@ class MonomodalCorpus:
         dev = np.zeros((N_GENES, N_BGS, N_SLOTS), dtype=np.float32)
         obs = np.zeros((N_GENES, N_BGS, N_SLOTS), dtype=bool)
 
-        if valid_g.any() and store.n_bgs > 0:
+        if valid_g.any():
             g_pos = np.flatnonzero(valid_g)
             g_idx = gene_ids[g_pos]
-            # Group requested backgrounds by their BgGroup for fast vectorized indexing
-            valid_b = np.flatnonzero((bg_ids >= 0) & (bg_ids < store.n_bgs))
-            if len(valid_b):
-                g_map = store.bg_to_group[bg_ids[valid_b]]  # (vb, 2)
-                for grp_i in np.unique(g_map[:, 0]):
-                    m = g_map[:, 0] == grp_i
-                    b_pos = valid_b[m]
-                    b_loc = g_map[m, 1]
-                    grp = store.groups[int(grp_i)]
-                    # (len(b_loc), len(g_idx), S) -> transpose to (len(g_idx), len(b_loc), S)
-                    v_sub = grp.val_std[np.ix_(b_loc, g_idx)].astype(np.float32).transpose(1, 0, 2)
-                    d_sub = grp.dev_med[np.ix_(b_loc, g_idx)].astype(np.float32).transpose(1, 0, 2)
-                    f_sub = np.isfinite(v_sub) & np.isfinite(d_sub)
-                    for si, global_slot in enumerate(grp.slots):
-                        f_s = f_sub[:, :, si]
-                        val[np.ix_(g_pos, b_pos, [global_slot])] = np.where(f_s, v_sub[:, :, si], 0.0)[:, :, None]
-                        dev[np.ix_(g_pos, b_pos, [global_slot])] = np.where(f_s, d_sub[:, :, si], 0.0)[:, :, None]
-                        obs[np.ix_(g_pos, b_pos, [global_slot])] = f_s[:, :, None]
 
-        # Optional cross-species ortholog backgrounds placed in designated bg positions
-        if orth_bgs:
-            for other_sp, bg_slot_pos, mapped_g_ids in orth_bgs:
-                ostore = self.stores.get(other_sp)
-                if ostore is None or ostore.n_bgs == 0:
-                    continue
-                vg = np.flatnonzero(mapped_g_ids >= 0)
-                if not len(vg):
-                    continue
-                obg = int(bg_slot_pos[1])
-                if obg < 0 or obg >= ostore.n_bgs:
-                    continue
-                gi_o, loc_o = int(ostore.bg_to_group[obg, 0]), int(ostore.bg_to_group[obg, 1])
-                grp = ostore.groups[gi_o]
-                mg = mapped_g_ids[vg]
-                v_sub = grp.val_std[loc_o, mg, :].astype(np.float32)  # (len(vg), S)
-                d_sub = grp.dev_med[loc_o, mg, :].astype(np.float32)
-                f_sub = np.isfinite(v_sub) & np.isfinite(d_sub)
-                b_pos_idx = int(bg_slot_pos[0])
-                for si, global_slot in enumerate(grp.slots):
-                    f_s = f_sub[:, si]
-                    val[vg, b_pos_idx, global_slot] = np.where(f_s, v_sub[:, si], 0.0)
-                    dev[vg, b_pos_idx, global_slot] = np.where(f_s, d_sub[:, si], 0.0)
-                    obs[vg, b_pos_idx, global_slot] = f_s
+            # 1. Raw living backgrounds [0..15] (0 = exact target context c*, 1..15 = cliff-edge living lines)
+            if store.n_bgs > 0:
+                valid_b = np.flatnonzero((raw_bg_ids >= 0) & (raw_bg_ids < store.n_bgs))
+                if len(valid_b):
+                    g_map = store.bg_to_group[raw_bg_ids[valid_b]]
+                    for grp_i in np.unique(g_map[:, 0]):
+                        m = g_map[:, 0] == grp_i
+                        b_pos = valid_b[m]
+                        b_loc = g_map[m, 1]
+                        grp = store.groups[int(grp_i)]
+                        v_sub = grp.val_std[b_loc[:, None], g_idx[None, :]].astype(np.float32).transpose(1, 0, 2)
+                        d_sub = grp.dev_med[b_loc[:, None], g_idx[None, :]].astype(np.float32).transpose(1, 0, 2)
+                        f_sub = np.isfinite(v_sub) & np.isfinite(d_sub)
+                        g_sl = np.asarray(grp.slots, dtype=np.intp)
+                        val[g_pos[:, None, None], b_pos[None, :, None], g_sl[None, None, :]] = np.where(f_sub, v_sub, 0.0)
+                        dev[g_pos[:, None, None], b_pos[None, :, None], g_sl[None, None, :]] = np.where(f_sub, d_sub, 0.0)
+                        obs[g_pos[:, None, None], b_pos[None, :, None], g_sl[None, None, :]] = f_sub
+
+            # 2. Optional full-corpus eigen-backgrounds when N_EIGEN_BGS > 0
+            if N_EIGEN_BGS > 0:
+                ev_sub = store.eigen_val[g_idx, :N_EIGEN_BGS, :].astype(np.float32)
+                if eigen_perm is not None:
+                    ev_sub = ev_sub[:, eigen_perm, :]
+                f_ev = np.isfinite(ev_sub)
+                val[g_pos, 1 + N_RAW_REF_BGS :, :] = np.where(f_ev, ev_sub, 0.0)
+                dev[g_pos, 1 + N_RAW_REF_BGS :, :] = np.where(f_ev, ev_sub, 0.0)
+                obs[g_pos, 1 + N_RAW_REF_BGS :, :] = f_ev
+
+        # 3. Optional cross-species ortholog human eigen-backgrounds placed in last 8 raw ref slots [8..15]
+        if orth_human_g is not None and "human" in self.stores:
+            hstore = self.stores["human"]
+            vg = np.flatnonzero(orth_human_g >= 0)
+            if len(vg):
+                hg = orth_human_g[vg]
+                hev = hstore.eigen_val[hg, :8, :].astype(np.float32)  # (vg, 8, 13)
+                f_h = np.isfinite(hev)
+                val[vg, 8:16, :] = np.where(f_h, hev, 0.0)
+                dev[vg, 8:16, :] = np.where(f_h, hev, 0.0)
+                obs[vg, 8:16, :] = f_h
 
         return intr, val, dev, obs
 
@@ -1004,68 +1595,46 @@ class MonomodalCorpus:
         use_ortholog_bgs: bool = True,
         rng: np.random.Generator | None = None,
         salt: int = 0,
-    ) -> tuple[np.ndarray, np.ndarray, list[tuple[str, tuple[int, int], np.ndarray]]]:
-        """Select 8 genes and 32 backgrounds with exact A <-> B swap symmetry."""
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """Select 4 genes and 16 raw bgs (+ 48 eigen-bgs) with exact A <-> B swap symmetry."""
         n_g = len(store.genes)
-        # 1. Target background
-        target_bg = -1
-        if context:
-            ck = _clean_ctx_key(context)
-            target_bg = store.ctx_map.get(str(context).upper(), store.ctx_map.get(ck, -1))
-            if target_bg < 0 and "|" in str(context):
-                for part in str(context).split("|"):
-                    target_bg = store.ctx_map.get(part.strip().upper(), store.ctx_map.get(_clean_ctx_key(part), -1))
-                    if target_bg >= 0:
-                        break
-
+        target_bg = self.resolve_target_bg(store.species, context)
         local_rng = rng if rng is not None else np.random.default_rng(_deterministic_seed(store.species, ia, ib, target_bg, salt))
 
-        # 2. 6 local wing genes (canonical sorted union -> exact A <-> B symmetry)
+        # 2 unlabeled local wing genes: 1 best co-essential pathway partner + 1 best sequence paralog (3rd-paralog buffer).
+        # Symmetric rank-order pick across {ia, ib} with canonical tie-break -> exact A <-> B swap invariance.
         exclude_g = {ia, ib}
         wing: list[int] = []
-
-        def _add_sorted_pair_neighbors(arr: np.ndarray, per_gene: int) -> None:
-            cand: set[int] = set()
-            for gi in (ia, ib):
-                if gi >= 0:
-                    picked = 0
-                    for nb in arr[gi]:
-                        ni = int(nb)
-                        if ni >= 0 and ni not in exclude_g and ni not in wing:
-                            cand.add(ni)
-                            picked += 1
-                            if picked >= per_gene:
-                                break
-            for ni in sorted(cand):
-                if len(wing) < N_GENES - 2:
-                    wing.append(ni)
-
         if use_cliff_sampling:
-            _add_sorted_pair_neighbors(store.wing_intr, 1)
-            _add_sorted_pair_neighbors(store.wing_cov, 2)
-            if len(wing) < N_GENES - 2:
-                _add_sorted_pair_neighbors(store.wing_cov, 4)
-            if len(wing) < N_GENES - 2:
-                _add_sorted_pair_neighbors(store.wing_intr, 4)
-
+            for arr in (store.wing_cov, store.wing_intr):
+                if len(wing) >= N_GENES - 2:
+                    break
+                best_rank: dict[int, int] = {}
+                for gi in (ia, ib):
+                    if gi >= 0:
+                        for rk, nb in enumerate(arr[gi]):
+                            ni = int(nb)
+                            if ni >= 0 and ni not in exclude_g and ni not in wing:
+                                # Reward shared neighbors of both A and B (half rank bonus) while staying swap-invariant
+                                if ni in best_rank:
+                                    best_rank[ni] = min(best_rank[ni], rk) - 10
+                                else:
+                                    best_rank[ni] = rk
+                if best_rank:
+                    pick_g = min(best_rank.items(), key=lambda kv: (kv[1], kv[0]))[0]
+                    wing.append(pick_g)
         while len(wing) < N_GENES - 2 and n_g > len(exclude_g) + len(wing):
             cand_g = int(local_rng.integers(0, n_g))
             if cand_g not in exclude_g and cand_g not in wing:
                 wing.append(cand_g)
         while len(wing) < N_GENES - 2:
             wing.append(-1)
-
         gene_ids = np.array([ia, ib, *wing[: N_GENES - 2]], dtype=np.int32)
 
-        # 3. 31 reference backgrounds (canonical sorted union -> exact A <-> B symmetry)
-        ref_bgs: list[int] = []
-        used_b: set[int] = {target_bg} if target_bg >= 0 else set()
-
-        # Reserve up to 6 cross-species ortholog backgrounds for nonhuman species when orthologs exist
-        orth_bgs: list[tuple[str, tuple[int, int], np.ndarray]] = []
-        n_orth_reserved = 0
+        # Optional human ortholog mapping for nonhuman species (uses slots 8..15 of raw_bg_ids)
+        orth_human_g: np.ndarray | None = None
+        n_raw_native = N_RAW_REF_BGS  # 15
         if use_ortholog_bgs and store.species != "human" and "human" in self.stores:
-            hstore = self.stores["human"]
             mapped = np.full(N_GENES, -1, dtype=np.int32)
             for pos, gi in enumerate(gene_ids):
                 if gi >= 0:
@@ -1073,71 +1642,304 @@ class MonomodalCorpus:
                         if osp == "human":
                             mapped[pos] = ogi
                             break
-            if mapped[0] >= 0 and mapped[1] >= 0 and hstore.n_bgs > 0:
-                hcand: set[int] = set()
-                for hgi in (int(mapped[0]), int(mapped[1])):
-                    for b in hstore.low_bgs[hgi, :3]:
-                        if int(b) >= 0:
-                            hcand.add(int(b))
-                hsel = sorted(hcand)[:6]
-                if len(hsel) < 6 and len(hstore.multimodal_bgs):
-                    extra = local_rng.choice(hstore.multimodal_bgs, size=min(6 - len(hsel), len(hstore.multimodal_bgs)), replace=False)
-                    for b in sorted(int(x) for x in extra):
-                        if b not in hsel:
-                            hsel.append(b)
-                for k, hb in enumerate(hsel[:6]):
-                    orth_bgs.append(("human", (N_BGS - 1 - k, hb), mapped))
-                n_orth_reserved = len(orth_bgs)
+            if mapped[0] >= 0 and mapped[1] >= 0:
+                orth_human_g = mapped
+                n_raw_native = 7  # bg[1..7] native cliff, bg[8..15] ortholog human eigen-bgs
 
-        n_native_ref = (N_BGS - 1) - n_orth_reserved
+        # Select native cliff-edge living backgrounds symmetrically
+        ref_bgs: list[int] = []
+        used_b: set[int] = {target_bg} if target_bg >= 0 else set()
         if store.n_bgs > 0:
             if use_cliff_sampling:
-                lo_union: set[int] = set()
-                hi_union: set[int] = set()
+                lo_u: set[int] = set()
+                hi_u: set[int] = set()
                 for gi in (ia, ib):
                     if gi >= 0:
-                        for b in store.low_bgs[gi, :8]:
-                            bi = int(b)
-                            if bi >= 0 and bi not in used_b:
-                                lo_union.add(bi)
+                        for b in store.low_bgs[gi, :6]:
+                            if int(b) >= 0 and int(b) not in used_b:
+                                lo_u.add(int(b))
                         for b in store.high_bgs[gi, :2]:
-                            bi = int(b)
-                            if bi >= 0 and bi not in used_b:
-                                hi_union.add(bi)
-                for bi in sorted(lo_union):
-                    if len(ref_bgs) < min(16, n_native_ref):
+                            if int(b) >= 0 and int(b) not in used_b:
+                                hi_u.add(int(b))
+                for bi in sorted(lo_u):
+                    if len(ref_bgs) < min(12, n_raw_native):
                         ref_bgs.append(bi)
                         used_b.add(bi)
-                for bi in sorted(hi_union):
-                    if bi not in used_b and len(ref_bgs) < min(20, n_native_ref):
+                for bi in sorted(hi_u):
+                    if bi not in used_b and len(ref_bgs) < n_raw_native:
                         ref_bgs.append(bi)
                         used_b.add(bi)
-
-            # Fill remaining native backgrounds from rich/multimodal pool (deterministic symmetric RNG)
-            pool = store.multimodal_bgs if len(store.multimodal_bgs) >= n_native_ref else store.rich_bgs
-            if len(pool) > 0 and len(ref_bgs) < n_native_ref:
-                need = n_native_ref - len(ref_bgs)
-                draws = local_rng.choice(pool, size=min(len(pool), need * 2 + 8), replace=False)
-                for b in draws:
+            pool = store.multimodal_bgs if len(store.multimodal_bgs) >= n_raw_native else store.rich_bgs
+            if len(pool) > 0 and len(ref_bgs) < n_raw_native:
+                need = n_raw_native - len(ref_bgs)
+                for b in local_rng.choice(pool, size=min(len(pool), need * 2 + 4), replace=False):
                     bi = int(b)
                     if bi not in used_b:
                         ref_bgs.append(bi)
                         used_b.add(bi)
-                        if len(ref_bgs) >= n_native_ref:
-                            break
-            if len(ref_bgs) < n_native_ref and store.n_bgs > len(used_b):
-                for bi in range(store.n_bgs):
-                    if bi not in used_b:
-                        ref_bgs.append(bi)
-                        used_b.add(bi)
-                        if len(ref_bgs) >= n_native_ref:
+                        if len(ref_bgs) >= n_raw_native:
                             break
 
-        bg_ids = np.full(N_BGS, -1, dtype=np.int32)
-        bg_ids[0] = target_bg
-        for k, bi in enumerate(ref_bgs[:n_native_ref]):
-            bg_ids[1 + k] = bi
-        return gene_ids, bg_ids, orth_bgs
+        raw_bg_ids = np.full(1 + N_RAW_REF_BGS, -1, dtype=np.int32)
+        raw_bg_ids[0] = target_bg
+        for k, bi in enumerate(ref_bgs[:n_raw_native]):
+            raw_bg_ids[1 + k] = bi
+        return gene_ids, raw_bg_ids, orth_human_g
+
+    def _compute_edges_species_batch(
+        self,
+        store: SpeciesStore,
+        gids_b: np.ndarray,       # (M, 4) int32
+        tbg_b: np.ndarray,        # (M,) int32
+        val_b: np.ndarray,        # (M, 4, >=1, 13)
+        dev_b: np.ndarray,        # (M, 4, >=1, 13)
+        obs_b: np.ndarray,        # (M, 4, >=1, 13)
+        orth_b: np.ndarray | None = None,  # (M, 4) int32
+        *,
+        standardize: bool = True,
+    ) -> np.ndarray:
+        """Vectorized batch computation of exact 64-d symmetric monomodal pair-edge physics for M scenes of one species."""
+        m_sz = gids_b.shape[0]
+        edges = np.zeros((m_sz, N_EDGES, D_EDGE), dtype=np.float32)
+        valid = gids_b >= 0  # (M, 4)
+        g_safe = np.where(valid, gids_b, 0)  # (M, 4)
+        p_i = np.array([p[0] for p in EDGE_PAIRS], dtype=np.int64)
+        p_j = np.array([p[1] for p in EDGE_PAIRS], dtype=np.int64)
+        pair_valid = valid[:, p_i] & valid[:, p_j]  # (M, 6)
+        if not pair_valid.any():
+            return edges
+
+        # Block 1 [0:6]: exact 1,152-d ESMC & 17-d AlphaFold geometry
+        e4 = store.esmc[g_safe].astype(np.float32)  # (M, 4, 1152)
+        eo = valid & store.esmc_obs[g_safe]
+        e_both = eo[:, p_i] & eo[:, p_j]
+        e_cos = np.clip((e4[:, p_i] * e4[:, p_j]).sum(axis=-1), -1.0, 1.0)
+        e_l2 = np.sqrt(np.maximum(2.0 - 2.0 * e_cos, 0.0))
+        edges[:, :, 0] = np.where(e_both, e_cos, 0.0)
+        edges[:, :, 1] = np.where(e_both, e_l2, 0.0)
+        edges[:, :, 2] = e_both.astype(np.float32)
+
+        a4 = store.af_vec[g_safe].astype(np.float32)  # (M, 4, 17)
+        ao = valid & store.af_obs[g_safe]
+        a_both = ao[:, p_i] & ao[:, p_j]
+        a_nrm = np.maximum(np.linalg.norm(a4, axis=-1, keepdims=True), 1e-6)
+        a_u = a4 / a_nrm
+        a_cos = np.clip((a_u[:, p_i] * a_u[:, p_j]).sum(axis=-1), -1.0, 1.0)
+        a_l2 = np.linalg.norm(a4[:, p_i] - a4[:, p_j], axis=-1) / np.sqrt(float(D_AF))
+        edges[:, :, 3] = np.where(a_both, a_cos, 0.0)
+        edges[:, :, 4] = np.where(a_both, np.clip(a_l2, 0.0, 5.0), 0.0)
+        edges[:, :, 5] = a_both.astype(np.float32)
+
+        # Block 2 [6:32]: exact full-corpus same-modality correlations across all 13 slots
+        for sid in range(N_SLOTS):
+            if sid in store.slot_corr:
+                so = valid & store.slot_obs[sid][g_safe]
+                sb = so[:, p_i] & so[:, p_j]
+                if sb.any():
+                    r_v = store.slot_corr[sid][g_safe[:, p_i], g_safe[:, p_j]].astype(np.float32)
+                    edges[:, :, 6 + 2 * sid] = np.where(sb, np.clip(r_v, -1.0, 1.0), 0.0)
+                    edges[:, :, 6 + 2 * sid + 1] = sb.astype(np.float32)
+            elif sid in store.slot_vecs:
+                so = valid & store.slot_obs[sid][g_safe]
+                sb = so[:, p_i] & so[:, p_j]
+                if sb.any():
+                    v4 = store.slot_vecs[sid][g_safe].astype(np.float32)  # (M, 4, R)
+                    r_v = (v4[:, p_i] * v4[:, p_j]).sum(axis=-1)
+                    edges[:, :, 6 + 2 * sid] = np.where(sb, np.clip(r_v, -1.0, 1.0), 0.0)
+                    edges[:, :, 6 + 2 * sid + 1] = sb.astype(np.float32)
+
+        # Block 3 [32:46]: exact full-corpus cross-modal physical capacity cliffs (human aligned 1,216 living lines)
+        cm = store.cliff_mats
+        if cm:
+            cache_f32: dict[str, np.ndarray] = {}
+
+            def _get(k: str) -> np.ndarray:
+                if k not in cache_f32:
+                    cache_f32[k] = cm[k][g_safe].astype(np.float32)
+                return cache_f32[k]
+
+            def _sym_cliff(ka: str, kb: str, *, sign: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+                ma, mb = _get(ka), _get(kb)
+                cij = np.clip((ma[:, p_i] * mb[:, p_j]).sum(axis=-1) * sign, -5.0, 5.0)
+                cji = np.clip((ma[:, p_j] * mb[:, p_i]).sum(axis=-1) * sign, -5.0, 5.0)
+                return np.where(pair_valid, 0.5 * (cij + cji), 0.0), np.where(pair_valid, np.maximum(cij, cji), 0.0)
+
+            edges[:, :, 32], edges[:, :, 33] = _sym_cliff("mrna_n", "dep26_n", sign=1.0)
+            edges[:, :, 34], edges[:, :, 35] = _sym_cliff("mrna_lo", "dep26_d", sign=-1.0)
+            edges[:, :, 36], _ = _sym_cliff("mrna_n", "dem_n", sign=1.0)
+            edges[:, :, 37], _ = _sym_cliff("mrna_lo", "dem_d", sign=-1.0)
+            edges[:, :, 38], _ = _sym_cliff("mrna_n", "proj_n", sign=1.0)
+            edges[:, :, 39], _ = _sym_cliff("pro_n", "dep26_n", sign=1.0)
+            edges[:, :, 40], _ = _sym_cliff("pro_lo", "dep26_d", sign=-1.0)
+            edges[:, :, 41], _ = _sym_cliff("cn_n", "dep26_n", sign=1.0)
+            edges[:, :, 42], _ = _sym_cliff("cn_lo", "dep26_d", sign=-1.0)
+            edges[:, :, 43], edges[:, :, 44] = _sym_cliff("inact_w", "dep26_d", sign=-1.0)
+            edges[:, :, 45], _ = _sym_cliff("mrna_hi", "dep26_d", sign=-1.0)
+
+        # Block 3b [46:50]: direct single-gene perturbation-to-response recoil X[i, j] & X[j, i]
+        dp = store.direct_pert
+        if dp is not None:
+            r4 = dp.obs_g2r[g_safe]  # (M, 4)
+            c4 = dp.var_g2c[g_safe]  # (M, 4)
+            r_i, r_j = r4[:, p_i], r4[:, p_j]
+            c_i, c_j = c4[:, p_i], c4[:, p_j]
+            ok_ij = pair_valid & (r_i >= 0) & (c_j >= 0)
+            ok_ji = pair_valid & (r_j >= 0) & (c_i >= 0)
+            v_ij = np.where(ok_ij, dp.mat[np.maximum(r_i, 0), np.maximum(c_j, 0)].astype(np.float32), np.nan)
+            v_ji = np.where(ok_ji, dp.mat[np.maximum(r_j, 0), np.maximum(c_i, 0)].astype(np.float32), np.nan)
+            f_ij = ok_ij & np.isfinite(v_ij)
+            f_ji = ok_ji & np.isfinite(v_ji)
+            any_f = f_ij | f_ji
+            cnt_f = f_ij.astype(np.float32) + f_ji.astype(np.float32)
+            mean_v = (np.where(f_ij, v_ij, 0.0) + np.where(f_ji, v_ji, 0.0)) / np.maximum(cnt_f, 1.0)
+            min_v = np.where(f_ij & f_ji, np.minimum(v_ij, v_ji), np.where(f_ij, v_ij, np.where(f_ji, v_ji, 0.0)))
+            max_v = np.where(f_ij & f_ji, np.maximum(v_ij, v_ji), np.where(f_ij, v_ij, np.where(f_ji, v_ji, 0.0)))
+            edges[:, :, 46] = np.where(any_f, mean_v, 0.0)
+            edges[:, :, 47] = np.where(any_f, min_v, 0.0)
+            edges[:, :, 48] = np.where(any_f, max_v, 0.0)
+            edges[:, :, 49] = any_f.astype(np.float32)
+
+        # Block 4 [50:54] + Unified Cross-Species Physical Cliffs [32:46]:
+        # When a nonhuman species maps to human orthologs, project ALL 14 human cross-modal cliffs directly into the
+        # shared channels [32:46] (with dim 50 = is_ortholog_imputed) so xspecies trains & transfers on identical axes!
+        orth_imputed = np.zeros((m_sz, N_EDGES), dtype=bool)
+        if orth_b is not None and "human" in self.stores:
+            hstore = self.stores["human"]
+            ov = orth_b >= 0
+            oh_safe = np.where(ov, orth_b, 0)
+            ob = ov[:, p_i] & ov[:, p_j]
+            if ob.any():
+                orth_imputed = ob
+                edges[:, :, 50] = ob.astype(np.float32)
+                he4 = hstore.esmc[oh_safe].astype(np.float32)
+                edges[:, :, 52] = np.where(ob, np.clip((he4[:, p_i] * he4[:, p_j]).sum(axis=-1), -1.0, 1.0), 0.0)
+                if 11 in hstore.slot_vecs:
+                    hrp = hstore.slot_vecs[11][oh_safe].astype(np.float32)
+                    edges[:, :, 53] = np.where(ob, np.clip((hrp[:, p_i] * hrp[:, p_j]).sum(axis=-1), -1.0, 1.0), 0.0)
+                hcm = hstore.cliff_mats
+                if hcm:
+                    hcache: dict[str, np.ndarray] = {}
+
+                    def _hget(k: str) -> np.ndarray:
+                        if k not in hcache:
+                            hcache[k] = hcm[k][oh_safe].astype(np.float32)
+                        return hcache[k]
+
+                    def _hsym(ka: str, kb: str, *, sign: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+                        ma, mb = _hget(ka), _hget(kb)
+                        cij = np.clip((ma[:, p_i] * mb[:, p_j]).sum(axis=-1) * sign, -5.0, 5.0)
+                        cji = np.clip((ma[:, p_j] * mb[:, p_i]).sum(axis=-1) * sign, -5.0, 5.0)
+                        return np.where(ob, 0.5 * (cij + cji), 0.0), np.where(ob, np.maximum(cij, cji), 0.0)
+
+                    hd4 = _hget("dep26_n")
+                    edges[:, :, 51] = np.where(ob, np.clip((hd4[:, p_i] * hd4[:, p_j]).sum(axis=-1), -1.0, 1.0), 0.0)
+                    edges[:, :, 32], edges[:, :, 33] = _hsym("mrna_n", "dep26_n", sign=1.0)
+                    edges[:, :, 34], edges[:, :, 35] = _hsym("mrna_lo", "dep26_d", sign=-1.0)
+                    edges[:, :, 36], _ = _hsym("mrna_n", "dem_n", sign=1.0)
+                    edges[:, :, 37], _ = _hsym("mrna_lo", "dem_d", sign=-1.0)
+                    edges[:, :, 38], _ = _hsym("mrna_n", "proj_n", sign=1.0)
+                    edges[:, :, 39], _ = _hsym("pro_n", "dep26_n", sign=1.0)
+                    edges[:, :, 40], _ = _hsym("pro_lo", "dep26_d", sign=-1.0)
+                    edges[:, :, 41], _ = _hsym("cn_n", "dep26_n", sign=1.0)
+                    edges[:, :, 42], _ = _hsym("cn_lo", "dep26_d", sign=-1.0)
+                    edges[:, :, 43], edges[:, :, 44] = _hsym("inact_w", "dep26_d", sign=-1.0)
+                    edges[:, :, 45], _ = _hsym("mrna_hi", "dep26_d", sign=-1.0)
+
+        # Block 5 [54:64]: target-context c* UN-RESIDUALIZED val_std pairwise state (preserves cross-lineage Context!)
+        has_t = (tbg_b >= 0)[:, None]  # (M, 1)
+        if has_t.any():
+            d0 = dev_b[:, :, 0, :]  # (M, 4, 13) lineage-residualized dev_med in c*
+            o0 = obs_b[:, :, 0, :]  # (M, 4, 13) bool
+            v0 = val_b[:, :, 0, :]  # (M, 4, 13) un-residualized val_std in c*
+            # mRNA val_std (slot 0 -> Ctx=0.561!)
+            bm = has_t & o0[:, p_i, 0] & o0[:, p_j, 0]
+            edges[:, :, 54] = np.where(bm, np.minimum(v0[:, p_i, 0], v0[:, p_j, 0]), 0.0)
+            edges[:, :, 55] = np.where(bm, np.maximum(v0[:, p_i, 0], v0[:, p_j, 0]), 0.0)
+            edges[:, :, 56] = np.where(bm, np.abs(v0[:, p_i, 0] - v0[:, p_j, 0]), 0.0)
+            # ProCan protein val_std (slot 1 -> Ctx=0.536!)
+            bp = has_t & o0[:, p_i, 1] & o0[:, p_j, 1]
+            edges[:, :, 57] = np.where(bp, np.minimum(v0[:, p_i, 1], v0[:, p_j, 1]), 0.0)
+            edges[:, :, 58] = np.where(bp, np.maximum(v0[:, p_i, 1], v0[:, p_j, 1]), 0.0)
+            # Gygi protein val_std (slot 2)
+            bg2 = has_t & o0[:, p_i, 2] & o0[:, p_j, 2]
+            edges[:, :, 59] = np.where(bg2, np.minimum(v0[:, p_i, 2], v0[:, p_j, 2]), 0.0)
+            # Copy number val_std min (slot 3 -> Ctx=0.527!)
+            bc = has_t & o0[:, p_i, 3] & o0[:, p_j, 3]
+            edges[:, :, 60] = np.where(bc, np.minimum(v0[:, p_i, 3], v0[:, p_j, 3]), 0.0)
+            # Dep26q1 / DEMETER2 val_std in c*
+            dep_v0 = np.where(o0[:, :, 7], v0[:, :, 7], np.where(o0[:, :, 10], v0[:, :, 10], 0.0))
+            dep_o0 = o0[:, :, 7] | o0[:, :, 10]
+            bd = has_t & dep_o0[:, p_i] & dep_o0[:, p_j]
+            edges[:, :, 61] = np.where(bd, np.minimum(dep_v0[:, p_i], dep_v0[:, p_j]), 0.0)
+            edges[:, :, 62] = np.where(bd, np.maximum(dep_v0[:, p_i], dep_v0[:, p_j]), 0.0)
+            edges[:, :, 63] = has_t.astype(np.float32)
+
+            # Residualized within-lineage deviations + RRBS + DEMETER2 in [67:72]
+            edges[:, :, 67] = np.where(bm, np.minimum(d0[:, p_i, 0], d0[:, p_j, 0]), 0.0)
+            edges[:, :, 68] = np.where(bp, np.minimum(d0[:, p_i, 1], d0[:, p_j, 1]), 0.0)
+            dep_d0 = np.where(o0[:, :, 7], d0[:, :, 7], np.where(o0[:, :, 10], d0[:, :, 10], 0.0))
+            edges[:, :, 69] = np.where(bd, np.minimum(dep_d0[:, p_i], dep_d0[:, p_j]), 0.0)
+            br = has_t & o0[:, p_i, 6] & o0[:, p_j, 6]
+            edges[:, :, 70] = np.where(br, np.minimum(v0[:, p_i, 6], v0[:, p_j, 6]), 0.0)
+            bd2 = has_t & o0[:, p_i, 10] & o0[:, p_j, 10]
+            edges[:, :, 71] = np.where(bd2, np.minimum(v0[:, p_i, 10], v0[:, p_j, 10]), 0.0)
+
+        # Block 6 [64:67]: Wainberg shrinkage-GLS DepMap + 3rd-paralog isolation + 3rd-paralog context buffer
+        if self.human_dep_gls is not None:
+            if store.species == "human":
+                dg = self.human_dep_gls[g_safe].astype(np.float32)
+                edges[:, :, 64] = np.where(pair_valid, np.clip((dg[:, p_i] * dg[:, p_j]).sum(axis=-1), -1.0, 1.0), 0.0)
+            elif orth_b is not None and orth_imputed.any():
+                oh_safe = np.where(orth_b >= 0, orth_b, 0)
+                dg = self.human_dep_gls[oh_safe].astype(np.float32)
+                edges[:, :, 64] = np.where(orth_imputed, np.clip((dg[:, p_i] * dg[:, p_j]).sum(axis=-1), -1.0, 1.0), 0.0)
+
+        # 3rd-paralog isolation (65: -max_c3, 72: scale-free reciprocal MNN 2/(1+n_closer_than_partner), 73: e_cos - max_c3)
+        nbs4 = store.wing_intr[g_safe]  # (M, 4, 8)
+        sim4 = self.wing_intr_sim[store.species][g_safe].astype(np.float32)  # (M, 4, 8)
+        wi0, wi1 = nbs4[:, :, 0], nbs4[:, :, 1]
+        s0, s1 = sim4[:, :, 0], sim4[:, :, 1]
+        use0_i = wi0[:, p_i] != g_safe[:, p_j]
+        use0_j = wi0[:, p_j] != g_safe[:, p_i]
+        w_pi = np.where(use0_i, wi0[:, p_i], wi1[:, p_i])  # (M, 6)
+        w_pj = np.where(use0_j, wi0[:, p_j], wi1[:, p_j])  # (M, 6)
+        c3_i = np.where(e_both & (w_pi >= 0), np.where(use0_i, s0[:, p_i], s1[:, p_i]), 0.0)
+        c3_j = np.where(e_both & (w_pj >= 0), np.where(use0_j, s0[:, p_j], s1[:, p_j]), 0.0)
+        max_c3 = np.maximum(c3_i, c3_j)
+        edges[:, :, 65] = np.where(e_both, -max_c3, 0.0)
+        cnt_i = ((nbs4[:, p_i, :] >= 0) & (nbs4[:, p_i, :] != g_safe[:, p_j, None]) & (sim4[:, p_i, :] > e_cos[:, :, None])).sum(axis=-1)
+        cnt_j = ((nbs4[:, p_j, :] >= 0) & (nbs4[:, p_j, :] != g_safe[:, p_i, None]) & (sim4[:, p_j, :] > e_cos[:, :, None])).sum(axis=-1)
+        edges[:, :, 72] = np.where(e_both, 2.0 / (1.0 + (cnt_i + cnt_j).astype(np.float32)), 0.0)
+        edges[:, :, 73] = np.where(e_both, e_cos - max_c3, 0.0)
+
+        # 3rd-paralog buffer mRNA in target cell line c* (human living cell lines)
+        if store.species == "human" and has_t.any() and store.groups:
+            h_mrna_v = store.groups[0].val_std[:, :, 0]  # (1216, N_g) float16
+            tb_s = np.maximum(tbg_b, 0)[:, None]  # (M, 1)
+            ok3_i = has_t & (w_pi >= 0)
+            ok3_j = has_t & (w_pj >= 0)
+            m3_i = np.where(ok3_i, h_mrna_v[tb_s, np.maximum(w_pi, 0)].astype(np.float32), np.nan)
+            m3_j = np.where(ok3_j, h_mrna_v[tb_s, np.maximum(w_pj, 0)].astype(np.float32), np.nan)
+            f3_i = ok3_i & np.isfinite(m3_i)
+            f3_j = ok3_j & np.isfinite(m3_j)
+            cnt3 = f3_i.astype(np.float32) + f3_j.astype(np.float32)
+            buf3 = -(np.where(f3_i, m3_i, 0.0) + np.where(f3_j, m3_j, 0.0)) / np.maximum(cnt3, 1.0)
+            edges[:, :, 66] = np.where(cnt3 > 0, buf3, 0.0)
+
+        if standardize and store.species in self.edge_mu:
+            mu = self.edge_mu[store.species].copy()
+            sd = self.edge_sd[store.species].copy()
+            # Use human scalers on shared human-ortholog channels [32:46] and [64] (Wainberg GLS)
+            if orth_imputed.any() and "human" in self.edge_mu:
+                mu[32:46] = self.edge_mu["human"][32:46]
+                sd[32:46] = self.edge_sd["human"][32:46]
+                mu[64] = self.edge_mu["human"][64]
+                sd[64] = self.edge_sd["human"][64]
+            nz = np.abs(edges) > 1e-7
+            z = np.clip((edges - mu[None, None, :]) / sd[None, None, :], -6.0, 6.0)
+            edges = np.where(EDGE_CONT_MASK[None, None, :] & nz, z, edges)
+
+        return edges
 
     def assemble_pair_batch(
         self,
@@ -1150,19 +1952,24 @@ class MonomodalCorpus:
         use_ortholog_bgs: bool = True,
         salt: int = 0,
     ) -> dict[str, torch.Tensor]:
-        """Assemble exact A <-> B invariant 281-token scene tensors for a batch of queries."""
         bsz = len(gene_a_list)
         intr_b = np.zeros((bsz, N_GENES, D_INTR), dtype=np.float32)
+        edge_b = np.zeros((bsz, N_EDGES, D_EDGE), dtype=np.float32)
         val_b = np.zeros((bsz, N_GENES, N_BGS, N_SLOTS), dtype=np.float32)
         dev_b = np.zeros((bsz, N_GENES, N_BGS, N_SLOTS), dtype=np.float32)
         obs_b = np.zeros((bsz, N_GENES, N_BGS, N_SLOTS), dtype=bool)
+        gids_all = np.full((bsz, N_GENES), -1, dtype=np.int32)
+        tbg_all = np.full(bsz, -1, dtype=np.int32)
+        orth_all = np.full((bsz, N_GENES), -1, dtype=np.int32)
+        sp_rows: dict[str, list[int]] = {}
 
         for i in range(bsz):
             sp_name = str(species_list[i])
+            sp_rows.setdefault(sp_name, []).append(i)
             store = self.stores[sp_name]
             ia = store.g2i.get(str(gene_a_list[i]), -1)
             ib = store.g2i.get(str(gene_b_list[i]), -1)
-            gids, bids, obgs = self._select_symmetric_panel(
+            gids, raw_bids, orth_hg = self._select_symmetric_panel(
                 store,
                 ia,
                 ib,
@@ -1171,14 +1978,34 @@ class MonomodalCorpus:
                 use_ortholog_bgs=use_ortholog_bgs,
                 salt=salt,
             )
-            intr, val, dev, obs = self._gather_scene(store, gids, bids, orth_bgs=obgs)
+            intr, val, dev, obs = self._gather_scene(store, gids, raw_bids, orth_human_g=orth_hg)
             intr_b[i] = intr
             val_b[i] = val
             dev_b[i] = dev
             obs_b[i] = obs
+            gids_all[i] = gids
+            tbg_all[i] = int(raw_bids[0])
+            if orth_hg is not None:
+                orth_all[i] = orth_hg
+
+        # Vectorized batch edge computation per species (~5x faster than per-scene loop!)
+        for sp_name, rows in sp_rows.items():
+            idx = np.array(rows, dtype=np.int64)
+            orth_sub = orth_all[idx] if (orth_all[idx] >= 0).any() else None
+            edge_b[idx] = self._compute_edges_species_batch(
+                self.stores[sp_name],
+                gids_all[idx],
+                tbg_all[idx],
+                val_b[idx],
+                dev_b[idx],
+                obs_b[idx],
+                orth_sub,
+                standardize=True,
+            )
 
         return {
             "intr": torch.from_numpy(intr_b),
+            "edge": torch.from_numpy(edge_b),
             "val": torch.from_numpy(val_b),
             "dev": torch.from_numpy(dev_b),
             "obs": torch.from_numpy(obs_b),
@@ -1193,25 +2020,30 @@ class MonomodalCorpus:
         species_probs: tuple[float, ...] = (0.50, 0.25, 0.15, 0.10),
         use_cliff_sampling: bool = True,
     ) -> dict[str, torch.Tensor]:
-        """Sample a Stage 1 monomodal masked-prediction batch (student + unmasked teacher)."""
-        sps = [s for s in allowed_species if s in self.stores and self.stores[s].n_bgs >= 8]
+        """Sample a Stage 1 monomodal masked-prediction batch over observations AND standardized pair-edge physics."""
+        sps = [s for s in allowed_species if s in self.stores and self.stores[s].n_bgs >= 4]
         probs = np.array([species_probs[allowed_species.index(s)] for s in sps], dtype=np.float64)
         probs /= probs.sum()
 
         intr_b = np.zeros((batch_size, N_GENES, D_INTR), dtype=np.float32)
+        edge_t = np.zeros((batch_size, N_EDGES, D_EDGE), dtype=np.float32)
+        edge_mask = np.zeros((batch_size, N_EDGES, D_EDGE), dtype=bool)
         val_t = np.zeros((batch_size, N_GENES, N_BGS, N_SLOTS), dtype=np.float32)
         dev_t = np.zeros((batch_size, N_GENES, N_BGS, N_SLOTS), dtype=np.float32)
         obs_t = np.zeros((batch_size, N_GENES, N_BGS, N_SLOTS), dtype=bool)
         mask_r = np.zeros((batch_size, N_GENES, N_BGS, N_SLOTS), dtype=bool)
+        gids_all = np.full((batch_size, N_GENES), -1, dtype=np.int32)
+        tbg_all = np.full(batch_size, -1, dtype=np.int32)
+        sp_rows: dict[str, list[int]] = {}
 
         for i in range(batch_size):
             sp_name = str(rng.choice(sps, p=probs))
+            sp_rows.setdefault(sp_name, []).append(i)
             store = self.stores[sp_name]
             n_g = len(store.genes)
 
-            # Pick anchor gene A from genes with observations, and partner B (50% local neighbor, 50% random)
             ia = int(rng.integers(0, n_g))
-            if rng.random() < 0.5:
+            if rng.random() < 0.55:
                 cands = [int(x) for x in store.wing_cov[ia] if int(x) >= 0] + [
                     int(x) for x in store.wing_intr[ia] if int(x) >= 0
                 ]
@@ -1221,64 +2053,84 @@ class MonomodalCorpus:
             if ib == ia:
                 ib = (ia + 1) % n_g
 
-            # Pick target background from multimodal pool when available
             pool = store.multimodal_bgs if len(store.multimodal_bgs) >= 8 else store.rich_bgs
             t_bg = int(rng.choice(pool)) if len(pool) else 0
-            # Mix 70% cliff-stratified / 30% uniform random panels for robustness
             cliff_flag = use_cliff_sampling and (rng.random() < 0.70)
             ctx_key = store.groups[int(store.bg_to_group[t_bg, 0])].bg_keys[int(store.bg_to_group[t_bg, 1])]
-            gids, bids, obgs = self._select_symmetric_panel(
+            gids, raw_bids, _ = self._select_symmetric_panel(
                 store, ia, ib, ctx_key, use_cliff_sampling=cliff_flag, use_ortholog_bgs=False, rng=rng
             )
-            bids[0] = t_bg
-            intr, val, dev, obs = self._gather_scene(store, gids, bids, orth_bgs=obgs)
+            raw_bids[0] = t_bg
+            intr, val, dev, obs = self._gather_scene(store, gids, raw_bids, orth_human_g=None)
 
-            # Structured masking policy: 40% cross-modality target, 35% cross-dosage, 25% gene-bg block
             m = np.zeros_like(obs)
             u = rng.random()
-            if u < 0.40:
-                # Hide 1-2 active slots across target bg + 1-3 additional bgs
-                active_slots = np.flatnonzero(obs[:, 0, :].any(axis=0))
+            if u < 0.45:
+                active_slots = np.flatnonzero(obs.any(axis=(0, 1)))
                 if len(active_slots) >= 2:
                     n_hide = 1 if len(active_slots) <= 3 else int(rng.integers(1, 3))
                     hide_s = rng.choice(active_slots, size=n_hide, replace=False)
-                    extra_b = rng.choice(np.arange(1, N_BGS), size=int(rng.integers(1, 4)), replace=False)
-                    b_sel = np.concatenate([[0], extra_b])
+                    k_b = min(N_BGS - 1, int(rng.integers(max(2, N_BGS // 3), max(3, N_BGS))))
+                    b_sel = np.concatenate([[0], rng.choice(np.arange(1, N_BGS), size=k_b, replace=False)])
                     m[:, b_sel[:, None], hide_s[None, :]] = obs[:, b_sel[:, None], hide_s[None, :]]
             elif u < 0.75:
-                # Cross-dosage masking: hide delta=-0.5 (slot 10) or KO viability (slots 7..9) across 4-8 bgs
                 has_kd = obs[:, :, 10].any()
                 has_ko = obs[:, :, 7:10].any()
-                b_sel = rng.choice(np.arange(0, N_BGS), size=int(rng.integers(4, 9)), replace=False)
+                k_b = min(N_BGS, int(rng.integers(max(3, N_BGS // 2), N_BGS + 1)))
+                b_sel = rng.choice(np.arange(0, N_BGS), size=k_b, replace=False)
                 if has_kd and (not has_ko or rng.random() < 0.5):
                     m[:, b_sel, 10] = obs[:, b_sel, 10]
                 elif has_ko:
                     m[:, b_sel, 7:10] = obs[:, b_sel, 7:10]
 
-            # Fallback / 25% gene-background block masking whenever mask is empty
             if not m.any():
-                g_sel = rng.choice(np.arange(0, N_GENES), size=int(rng.integers(1, 3)), replace=False)
-                b_sel = rng.choice(np.arange(0, N_BGS), size=int(rng.integers(4, 9)), replace=False)
+                g_sel = rng.choice(np.arange(0, N_GENES), size=1, replace=False)
+                k_b = min(N_BGS, int(rng.integers(max(2, N_BGS // 3), N_BGS + 1)))
+                b_sel = rng.choice(np.arange(0, N_BGS), size=k_b, replace=False)
                 m[np.ix_(g_sel, b_sel)] = obs[np.ix_(g_sel, b_sel)]
                 if not m.any() and obs.any():
-                    # Guarantee at least one masked reading when any reading exists
                     nz = np.argwhere(obs)
                     pick = nz[int(rng.integers(0, len(nz)))]
                     m[pick[0], pick[1], pick[2]] = True
 
+            hidden_slots = m.any(axis=(0, 1))
+            e_dim_mask = (EDGE_SLOT_DEPS & hidden_slots[None, :]).any(axis=1)
+            em = np.broadcast_to(e_dim_mask[None, :], (N_EDGES, D_EDGE)).copy()
+            if rng.random() < 0.5:
+                em[0, 32:50] = True
+
             intr_b[i] = intr
+            edge_mask[i] = em
             val_t[i] = val
             dev_t[i] = dev
             obs_t[i] = obs
             mask_r[i] = m
+            gids_all[i] = gids
+            tbg_all[i] = t_bg
 
-        # Student sees strictly zeroed values/obs wherever masked
+        for sp_name, rows in sp_rows.items():
+            idx = np.array(rows, dtype=np.int64)
+            edge_t[idx] = self._compute_edges_species_batch(
+                self.stores[sp_name],
+                gids_all[idx],
+                tbg_all[idx],
+                val_t[idx],
+                dev_t[idx],
+                obs_t[idx],
+                None,
+                standardize=True,
+            )
+
         obs_s = obs_t & (~mask_r)
         val_s = np.where(obs_s, val_t, 0.0)
         dev_s = np.where(obs_s, dev_t, 0.0)
+        edge_s = np.where(edge_mask, 0.0, edge_t)
 
         return {
             "intr": torch.from_numpy(intr_b),
+            "edge_s": torch.from_numpy(edge_s),
+            "edge_t": torch.from_numpy(edge_t),
+            "edge_mask": torch.from_numpy(edge_mask),
             "val_s": torch.from_numpy(val_s),
             "dev_s": torch.from_numpy(dev_s),
             "obs_s": torch.from_numpy(obs_s),

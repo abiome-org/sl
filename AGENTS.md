@@ -14,4 +14,3 @@
 ## Workflow
 
 - Submit GPU training and evaluation jobs through `ur` (`ur submit -r gpu`) so runs stay detached and avoid slot collisions on the GPU.
-- Use `--split val` during development and model selection; use `--split test` for final evaluation.

@@ -278,6 +278,8 @@ def reference_folds(args, human_only=False):
         else:
             target = te_key
             calibration = load_split(va_key, species="human" if human_only else None)
+            if "gi_class" in calibration.columns:
+                calibration = calibration.filter(pl.col("gi_class") >= -1)
         population = load_split(target)
         if human_only and not (population["species"] == "human").all():
             raise ValueError(f"{target} contains nonhuman rows that this model cannot score")

@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+for _p in (ROOT, ROOT / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import numpy as np
 import polars as pl
@@ -19,17 +25,18 @@ from sl.data import orthogroup_kfold_splits
 
 def _extra_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(add_help=False)
-    p.add_argument("--d-model", type=int, default=640)
-    p.add_argument("--n-heads", type=int, default=10)
+    p.add_argument("--d-model", type=int, default=512)
+    p.add_argument("--n-heads", type=int, default=8)
     p.add_argument("--n-core-layers", type=int, default=2)
-    p.add_argument("--max-passes", type=int, default=8)
-    p.add_argument("--pretrain-steps", type=int, default=15000)
+    p.add_argument("--max-passes", type=int, default=4)
+    p.add_argument("--pretrain-steps", type=int, default=5000)
     p.add_argument("--pretrain-ckpt", type=Path, default=None)
-    p.add_argument("--ft-steps", type=int, default=6000)
+    p.add_argument("--ft-steps", type=int, default=900)
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--lr-s1", type=float, default=3e-4)
-    p.add_argument("--lr-s2", type=float, default=1.5e-4)
-    p.add_argument("--tether-weight", type=float, default=0.1)
+    p.add_argument("--lr-s2", type=float, default=1.8e-4)
+    p.add_argument("--tether-weight", type=float, default=0.15)
+    p.add_argument("--dropout", type=float, default=0.15)
     p.add_argument("--no-jffn", action="store_true")
     p.add_argument("--stochastic-jffn", action="store_true")
     p.add_argument("--no-attnres", action="store_true")
@@ -55,6 +62,7 @@ def main() -> None:
         stochastic_jffn=extra.stochastic_jffn,
         use_attnres=not extra.no_attnres,
         rld_clip=extra.rld_clip,
+        dropout=extra.dropout,
     )
     corpus = MonomodalCorpus()
     stage1_cache: dict[int, PrincipiaModel] = {}
@@ -64,7 +72,7 @@ def main() -> None:
             if -1 not in stage1_cache:
                 blob = torch.load(extra.pretrain_ckpt, map_location=device, weights_only=False)
                 m = PrincipiaModel(cfg).to(device)
-                m.load_state_dict(blob["model"], strict=True)
+                m.load_pretrained_trunk(blob["model"])
                 stage1_cache[-1] = m
             return stage1_cache[-1]
         if extra.pretrain_steps <= 0:
@@ -131,7 +139,7 @@ def main() -> None:
             model,
             corpus,
             query,
-            batch_size=128,
+            batch_size=512,
             use_dos=extra.use_dos,
             use_cliff_sampling=use_cliff,
             use_ortholog_bgs=use_orth,

@@ -21,6 +21,52 @@ from sl.data import load_split, orthogroup_kfold_splits
 from sl.eval import RESULT_SPLITS, evaluate_df
 
 
+def _predict_sweep_exact(
+    model: PrincipiaModel,
+    corpus: MonomodalCorpus,
+    val_df: pl.DataFrame,
+    *,
+    batch_size: int = 256,
+    use_dos: bool = False,
+    return_all_passes: bool = False,
+    use_cliff_sampling: bool = True,
+    use_ortholog_bgs: bool = True,
+    device: torch.device | None = None,
+) -> dict[str, np.ndarray]:
+    """Score all human rows (for exact Context common-set ranking) + all resolved nonhuman rows (gi_class >= -1).
+
+    Unresolved nonhuman rows (gi_class == -2) are ignored by evaluate_df; skipping them cuts val sweep time in half
+    with bit-identical SLB v1.2 scores. Official submission entrypoint models/principia/train.py always scores 100% of rows.
+    """
+    n = len(val_df)
+    if "gi_class" in val_df.columns:
+        mask = ((val_df["species"] == "human") | (val_df["gi_class"] >= -1)).to_numpy()
+    else:
+        mask = np.ones(n, dtype=bool)
+    if mask.all():
+        return predict_df(
+            model, corpus, val_df, batch_size=batch_size, use_dos=use_dos,
+            return_all_passes=return_all_passes, use_cliff_sampling=use_cliff_sampling,
+            use_ortholog_bgs=use_ortholog_bgs, device=device,
+        )
+    idx = np.flatnonzero(mask)
+    sub_out = predict_df(
+        model, corpus, val_df[idx.tolist()], batch_size=batch_size, use_dos=use_dos,
+        return_all_passes=return_all_passes, use_cliff_sampling=use_cliff_sampling,
+        use_ortholog_bgs=use_ortholog_bgs, device=device,
+    )
+    scores = np.zeros(n, dtype=np.float64)
+    scores[idx] = sub_out["scores"]
+    exits = np.full(n, model.cfg.max_passes, dtype=np.int32)
+    exits[idx] = sub_out["exits"]
+    out: dict[str, np.ndarray] = {"scores": scores, "exits": exits}
+    if "all_scores" in sub_out:
+        all_sc = np.zeros((n, sub_out["all_scores"].shape[1]), dtype=np.float32)
+        all_sc[idx] = sub_out["all_scores"]
+        out["all_scores"] = all_sc
+    return out
+
+
 def _eval_slice(df: pl.DataFrame, scores: np.ndarray, split_name: str) -> dict[str, object]:
     pred_df = pl.DataFrame({"row_id": df["row_id"], "pred": scores.astype(np.float64)})
     return evaluate_df(df, pred_df, split_name=split_name)
@@ -94,14 +140,16 @@ def main() -> None:
     p.add_argument("--d-model", type=int, default=384)
     p.add_argument("--n-heads", type=int, default=6)
     p.add_argument("--n-core-layers", type=int, default=2)
-    p.add_argument("--max-passes", type=int, default=8)
+    p.add_argument("--max-passes", type=int, default=4)
     p.add_argument("--pretrain-steps", type=int, default=2000)
     p.add_argument("--pretrain-ckpt", type=Path, default=None)
     p.add_argument("--ft-steps", type=int, default=2000)
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--lr-s1", type=float, default=3e-4)
-    p.add_argument("--lr-s2", type=float, default=1.5e-4)
-    p.add_argument("--tether-weight", type=float, default=0.1)
+    p.add_argument("--lr-s2", type=float, default=2.0e-4)
+    p.add_argument("--tether-weight", type=float, default=0.08)
+    p.add_argument("--dropout", type=float, default=0.10)
+    p.add_argument("--stage1-only", action="store_true")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--no-jffn", action="store_true")
     p.add_argument("--stochastic-jffn", action="store_true")
@@ -135,6 +183,7 @@ def main() -> None:
         stochastic_jffn=args.stochastic_jffn,
         use_attnres=not args.no_attnres,
         rld_clip=args.rld_clip,
+        dropout=args.dropout,
     )
     corpus = MonomodalCorpus()
     run_dir = args.out_dir / args.name
@@ -147,7 +196,7 @@ def main() -> None:
         print(f"Loading Stage 1 checkpoint from {args.pretrain_ckpt}", flush=True)
         blob = torch.load(args.pretrain_ckpt, map_location=device, weights_only=False)
         s1_model = PrincipiaModel(cfg).to(device)
-        s1_model.load_state_dict(blob["model"], strict=True)
+        s1_model.load_pretrained_trunk(blob["model"])
     elif args.pretrain_steps > 0:
         print(f"=== [{args.name}] Stage 1 pretraining ({args.pretrain_steps} steps, d={cfg.d_model}, K={cfg.max_passes}) ===", flush=True)
         s1_model, s1_history = pretrain_stage1(
@@ -164,14 +213,26 @@ def main() -> None:
             device=device,
         )
 
-    report: dict[str, object] = {
-        "name": args.name,
-        "cfg": asdict(cfg),
-        "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-        "params": PrincipiaModel(cfg).count_inference_params(),
-        "stage1_tail": s1_history[-1] if s1_history else None,
-        "tracks": {},
-    }
+    out_json = args.out_dir / f"{args.name}.json"
+    if out_json.exists():
+        report = json.loads(out_json.read_text())
+        if s1_history:
+            report["stage1_tail"] = s1_history[-1]
+    else:
+        report: dict[str, object] = {
+            "name": args.name,
+            "cfg": asdict(cfg),
+            "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+            "params": PrincipiaModel(cfg).count_inference_params(),
+            "stage1_tail": s1_history[-1] if s1_history else None,
+            "tracks": {},
+        }
+
+    if args.stage1_only:
+        report["elapsed_s"] = round(time.perf_counter() - t_start, 1)
+        out_json.write_text(json.dumps(report, indent=2))
+        print(f"\nStage 1 complete; saved {out_json} ({report['elapsed_s']}s)", flush=True)
+        return
 
     use_cliff = not args.no_cliff_sampling
     use_orth = not args.no_orth_bgs
@@ -208,11 +269,11 @@ def main() -> None:
         )
 
         # Evaluate all passes on val_df to see exact depth scaling k = 1..K
-        preds = predict_df(
+        preds = _predict_sweep_exact(
             model,
             corpus,
             val_df,
-            batch_size=128,
+            batch_size=256,
             return_all_passes=True,
             use_cliff_sampling=use_cliff,
             use_ortholog_bgs=use_orth,
@@ -243,30 +304,35 @@ def main() -> None:
             ),
             flush=True,
         )
+        # Also evaluate trajectory-averaged readout across all K passes (zero extra GPU cost!)
+        avg_sc = all_sc.mean(axis=1)
+        res_avg = _eval_slice(val_df, avg_sc, val_key)
+        print("  " + fmt_track_line(f"{args.name}:{track}(avg1..{cfg.max_passes})", res_avg), flush=True)
 
         track_entry: dict[str, object] = {
             "full": _compact_summary(res_full),
+            "pass_avg": _compact_summary(res_avg),
             "by_pass": by_pass,
         }
 
-        # On main, also log human_val slice cleanly
+        # On main, extract human_val slice directly from already-computed val_df predictions (zero duplicate inference!)
         if track == "main":
             h_df = load_split("human_val")
-            h_preds = predict_df(
-                model,
-                corpus,
-                h_df,
-                batch_size=128,
-                return_all_passes=True,
-                use_cliff_sampling=use_cliff,
-                use_ortholog_bgs=use_orth,
-                device=device,
-            )
-            res_h = _eval_slice(h_df, h_preds["scores"], "human_val")
+            h_mask = (val_df["species"] == "human").to_numpy()
+            if int(h_mask.sum()) == len(h_df) and (val_df.filter(pl.col("species") == "human")["row_id"] == h_df["row_id"]).all():
+                h_scores = preds["scores"][h_mask]
+                h_all = preds["all_scores"][h_mask]
+            else:
+                h_preds = predict_df(
+                    model, corpus, h_df, batch_size=256, return_all_passes=True,
+                    use_cliff_sampling=use_cliff, use_ortholog_bgs=use_orth, device=device,
+                )
+                h_scores, h_all = h_preds["scores"], h_preds["all_scores"]
+            res_h = _eval_slice(h_df, h_scores, "human_val")
             print("  " + fmt_track_line(f"{args.name}:human", res_h), flush=True)
             track_entry["human"] = _compact_summary(res_h)
             track_entry["human_by_pass"] = {
-                f"k{k}": _eval_slice(h_df, h_preds["all_scores"][:, k - 1], "human_val")["headline"]["sl_score"]
+                f"k{k}": _eval_slice(h_df, h_all[:, k - 1], "human_val")["headline"]["sl_score"]
                 for k in check_ks
             }
 
@@ -282,11 +348,11 @@ def main() -> None:
                 use_ortholog_bgs=use_orth,
                 device=device,
             )
-            dyn = predict_df(
+            dyn = _predict_sweep_exact(
                 model,
                 corpus,
                 val_df,
-                batch_size=128,
+                batch_size=256,
                 use_dos=True,
                 use_cliff_sampling=use_cliff,
                 use_ortholog_bgs=use_orth,
@@ -307,9 +373,9 @@ def main() -> None:
 
         report["tracks"][track] = track_entry
         torch.save({"cfg": asdict(cfg), "model": model.state_dict()}, run_dir / f"stage2_{track}.pt")
+        out_json.write_text(json.dumps(report, indent=2))
 
     report["elapsed_s"] = round(time.perf_counter() - t_start, 1)
-    out_json = args.out_dir / f"{args.name}.json"
     out_json.write_text(json.dumps(report, indent=2))
     print(f"\nSaved sweep summary to {out_json} ({report['elapsed_s']}s)", flush=True)
 

@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from principia.corpus import N_BGS, N_GENES
-from principia.model import N_INTR_TOKENS, N_SCENE_TOKENS, PrincipiaModel
+from principia.model import N_EDGE_TOKENS, N_INTR_TOKENS, N_SCENE_TOKENS, PrincipiaModel
 
 
 def sigreg_loss(z: torch.Tensor, n_slices: int = 64) -> torch.Tensor:
@@ -45,27 +45,31 @@ def stage1_loss(
     use_jepa: bool = True,
     use_sigreg: bool = True,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Compute Stage 1 monomodal loss: EMA-JEPA NLL + Semigroup rollout + grounded scalar + SIGReg."""
+    """Compute Stage 1 monomodal loss: EMA-JEPA NLL + Semigroup rollout + grounded scalar/edge + SIGReg."""
     k_max = n_passes if n_passes is not None else student.cfg.max_passes
     intr = batch["intr"]
+    edge_s, edge_t, edge_mask = batch["edge_s"], batch["edge_t"], batch["edge_mask"]
     val_s, dev_s, obs_s = batch["val_s"], batch["dev_s"], batch["obs_s"]
     val_t, dev_t, obs_t = batch["val_t"], batch["dev_t"], batch["obs_t"]
-    mask_r = batch["mask_r"]  # (B, 8, 32, 13) bool
+    mask_r = batch["mask_r"]  # (B, 4, 64, 13) bool
 
-    st = student.run_core(intr, val_s, dev_s, obs_s, n_passes=k_max, return_all_passes=True)
+    st = student.run_core(intr, edge_s, val_s, dev_s, obs_s, n_passes=k_max, return_all_passes=True)
     with torch.no_grad():
-        te = teacher.run_core(intr, val_t, dev_t, obs_t, n_passes=k_max, return_all_passes=True)
+        te = teacher.run_core(intr, edge_t, val_t, dev_t, obs_t, n_passes=k_max, return_all_passes=True)
         # Project teacher token states to z-dim using frozen orthonormal projection
-        te_z = student.teacher_proj(te["h_passes"].float())  # (B, K, 281, Z)
+        te_z = student.teacher_proj(te["h_passes"].float())  # (B, K, 283, Z)
 
     bsz = intr.shape[0]
     pass_w = torch.arange(1, k_max + 1, device=intr.device, dtype=torch.float32)
     pass_w = pass_w / pass_w.sum()
 
-    # Token-level mask for observation tokens [8..263]: True if any reading on that (g, c) was hidden
+    # Token-level mask for edge tokens [4..9] AND observation tokens [10..265]
+    obs_start = N_INTR_TOKENS + N_EDGE_TOKENS
+    tok_mask_edge = edge_mask.any(dim=-1)  # (B, 6)
     tok_mask_obs = mask_r.any(dim=-1).view(bsz, N_GENES * N_BGS)  # (B, 256)
     tok_mask_all = torch.zeros((bsz, student.cfg.seq_len), device=intr.device, dtype=torch.bool)
-    tok_mask_all[:, N_INTR_TOKENS:N_SCENE_TOKENS] = tok_mask_obs
+    tok_mask_all[:, N_INTR_TOKENS:obs_start] = tok_mask_edge
+    tok_mask_all[:, obs_start:N_SCENE_TOKENS] = tok_mask_obs
 
     # 1. Heteroscedastic EMA-JEPA masked latent NLL (indexed strictly on masked tokens to save VRAM)
     l_jepa = intr.new_zeros((), dtype=torch.float32)
@@ -109,7 +113,7 @@ def stage1_loss(
             sel = torch.randperm(nz.shape[0], device=nz.device)[:4096]
             nz = nz[sel]
         mb, mg, mc, ms = nz[:, 0], nz[:, 1], nz[:, 2], nz[:, 3]
-        tok_pos = N_INTR_TOKENS + mg * N_BGS + mc
+        tok_pos = obs_start + mg * N_BGS + mc
         target_y = val_t[mb, mg, mc, ms].float()
         meta_m = student.slot_meta[ms].to(st["h_passes"].dtype)  # (N_m, 10)
         for k in range(k_max):
@@ -119,6 +123,60 @@ def stage1_loss(
             scalar_by_k.append(lk)
         l_scalar = sum(w * lk for w, lk in zip(pass_w, scalar_by_k))
 
+    # 3b. Grounded masked pair-edge physics prediction over hidden cross-modal cliffs & co-variations
+    l_edge = intr.new_zeros((), dtype=torch.float32)
+    if edge_mask.any():
+        em_f = edge_mask.float()
+        em_cnt = em_f.sum().clamp_min(1.0)
+        et_f = edge_t.float()
+        for k in range(k_max):
+            h_ek = st["h_passes"][:, k, N_INTR_TOKENS:obs_start, :]  # (B, 6, D)
+            pred_e = student.edge_head(h_ek).float()                 # (B, 6, D_EDGE)
+            err_e = F.huber_loss(pred_e, et_f, delta=1.0, reduction="none")
+            l_edge = l_edge + pass_w[k] * (err_e * em_f).sum() / em_cnt
+
+    # 3c. Stage-1 SummaryCoda pretraining: align student Coda summary tokens to EMA teacher Coda AND predict masked
+    # EDGE(A, B) from the exact [qk, eab_k, eab_0] vector that read_head consumes in Stage 2 (zero untrained 3M Coda!).
+    l_coda = intr.new_zeros((), dtype=torch.float32)
+    h0_st = st["h0"]
+    s0_st = h0_st[:, N_SCENE_TOKENS:, :]
+    eab0_st = h0_st[:, N_INTR_TOKENS, :]
+    s0_te = te["h0"][:, N_SCENE_TOKENS:, :]
+    em_ab = edge_mask[:, 0, :].float()  # (B, D_EDGE)
+    has_ab_mask = bool(em_ab.sum() > 0)
+    et_ab = edge_t[:, 0, :].float()
+    for k in range(k_max):
+        hk_st = st["h_passes"][:, k]
+        sk_st = student.coda(
+            hk_st,
+            s0_st,
+            student.coda_target_mask,
+            student.coda_edge_mask,
+            student.coda_qab_mask,
+            student.coda_intr_mask,
+            student.coda_cliff_mask,
+        )
+        with torch.no_grad():
+            sk_te = teacher.coda(
+                te["h_passes"][:, k],
+                s0_te,
+                teacher.coda_target_mask,
+                teacher.coda_edge_mask,
+                teacher.coda_qab_mask,
+                teacher.coda_intr_mask,
+                teacher.coda_cliff_mask,
+            )
+            sk_te_z = student.teacher_proj(sk_te.float())
+        sk_st_z = student.teacher_proj(sk_st.float())
+        lk_c = F.smooth_l1_loss(sk_st_z, sk_te_z)
+        if has_ab_mask:
+            qk_st = sk_st[:, -1, :]
+            eabk_st = hk_st[:, N_INTR_TOKENS, :]
+            pred_ab = student.coda_edge_head(torch.cat([qk_st, eabk_st, eab0_st], dim=-1)).float()
+            err_ab = F.huber_loss(pred_ab, et_ab, delta=1.0, reduction="none")
+            lk_c = lk_c + (err_ab * em_ab).sum() / em_ab.sum().clamp_min(1.0)
+        l_coda = l_coda + pass_w[k] * lk_c
+
     # 4. SIGReg isotropic Gaussian regularization on working-memory registers [16 REG]
     l_sigreg = intr.new_zeros((), dtype=torch.float32)
     if use_sigreg:
@@ -126,12 +184,14 @@ def stage1_loss(
         regs = [st["h_passes"][:, k, N_SCENE_TOKENS : N_SCENE_TOKENS + student.cfg.n_registers, :] for k in check_ks]
         l_sigreg = sum(sigreg_loss(r) for r in regs) / float(len(regs))
 
-    total = l_jepa + 0.5 * l_semi + 0.5 * l_scalar + 0.1 * l_sigreg
+    total = l_jepa + 0.5 * l_semi + 0.5 * l_scalar + 0.5 * l_edge + 0.5 * l_coda + 0.1 * l_sigreg
     metrics = {
         "loss": float(total.detach()),
         "jepa": float(l_jepa.detach()),
         "semi": float(l_semi.detach()),
         "scalar": float(l_scalar.detach()),
+        "edge": float(l_edge.detach()),
+        "coda": float(l_coda.detach()),
         "sigreg": float(l_sigreg.detach()),
     }
     if scalar_by_k:
@@ -184,48 +244,129 @@ def cumulative_link_per_sample(
     )
 
 
-def matched_polarity_loss(
-    scores: torch.Tensor,   # (N,)
-    gi_class: torch.Tensor, # (N,)
-    species_id: torch.Tensor,
+def _caliper_weights(
+    cov_a: torch.Tensor,   # (N, 3) standardized [fit_min, fit_max, expr_min]
+    mask_a: torch.Tensor,  # (N, 3) bool valid covariates
+    cov_b: torch.Tensor,   # (M, 3)
+    mask_b: torch.Tensor,  # (M, 3)
+    sigma: float = 0.65,
 ) -> torch.Tensor:
-    """Within-species pairwise logistic ranking loss pushing SL (+1) above Buffering (-1)."""
+    """Soft Gaussian caliper weight matrix (N, M) matching SLB's (min_fit, max_fit, expr_min) controls."""
+    both = mask_a[:, None, :] & mask_b[None, :, :]  # (N, M, 3)
+    diff = torch.where(both, cov_a[:, None, :] - cov_b[None, :, :], torch.zeros(1, device=cov_a.device, dtype=cov_a.dtype))
+    cnt = both.float().sum(dim=-1)  # (N, M)
+    d2 = (diff * diff).sum(dim=-1) / cnt.clamp_min(1.0)
+    return torch.where(cnt > 0, torch.exp(-0.5 * d2 / (sigma * sigma)), torch.ones_like(d2))
+
+
+def caliper_pathway_loss(
+    scores: torch.Tensor,      # (N,)
+    gi_class: torch.Tensor,    # (N,)
+    species_id: torch.Tensor,  # (N,)
+    is_paralog: torch.Tensor,  # (N,) bool
+    cov: torch.Tensor | None = None,
+    cov_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Within-species caliper-matched ranking loss on non-paralog (SL vs Neutral) pairs, canceling marginal shortcuts."""
+    losses = []
+    non_para = ~is_paralog
+    for sp in torch.unique(species_id):
+        m = (species_id == sp) & non_para
+        pos_idx = torch.nonzero(m & (gi_class == 1), as_tuple=False).squeeze(-1)[:48]
+        neg_idx = torch.nonzero(m & (gi_class == 0), as_tuple=False).squeeze(-1)[:48]
+        if pos_idx.numel() > 0 and neg_idx.numel() > 0:
+            diff = scores[pos_idx].float()[:, None] - scores[neg_idx].float()[None, :]
+            pair_loss = F.softplus(-diff + 0.5)
+            if cov is not None and cov_mask is not None:
+                w = _caliper_weights(
+                    cov[pos_idx].float(), cov_mask[pos_idx], cov[neg_idx].float(), cov_mask[neg_idx], sigma=0.50
+                )
+                losses.append((pair_loss * w).sum() / w.sum().clamp_min(1e-6))
+            else:
+                losses.append(pair_loss.mean())
+    if not losses:
+        return scores.new_zeros((), dtype=torch.float32)
+    return torch.stack(losses).mean()
+
+
+def matched_polarity_loss(
+    scores: torch.Tensor,     # (N,)
+    gi_class: torch.Tensor,   # (N,)
+    species_id: torch.Tensor, # (N,)
+    cov: torch.Tensor | None = None,       # (N, 3) standardized [fit_min, fit_max, expr_min]
+    cov_mask: torch.Tensor | None = None,  # (N, 3) bool
+) -> torch.Tensor:
+    """Within-species caliper-matched logistic ranking loss pushing SL (+1) above Buffering (-1)."""
     losses = []
     for sp in torch.unique(species_id):
         m = species_id == sp
-        pos = scores[m & (gi_class > 0)].float()
-        buf = scores[m & (gi_class < 0)].float()
-        if pos.numel() > 0 and buf.numel() > 0:
-            # All pairs up to 64x64
-            diff = pos[:64, None] - buf[None, :64]
-            losses.append(F.softplus(-diff + 0.5).mean())
+        pos_idx = torch.nonzero(m & (gi_class > 0), as_tuple=False).squeeze(-1)[:64]
+        buf_idx = torch.nonzero(m & (gi_class < 0), as_tuple=False).squeeze(-1)[:64]
+        if pos_idx.numel() > 0 and buf_idx.numel() > 0:
+            diff = scores[pos_idx].float()[:, None] - scores[buf_idx].float()[None, :]
+            pair_loss = F.softplus(-diff + 0.5)
+            if cov is not None and cov_mask is not None:
+                w = _caliper_weights(cov[pos_idx].float(), cov_mask[pos_idx], cov[buf_idx].float(), cov_mask[buf_idx])
+                losses.append((pair_loss * w).sum() / w.sum().clamp_min(1e-6))
+            else:
+                losses.append(pair_loss.mean())
     if not losses:
         return scores.new_zeros((), dtype=torch.float32)
     return torch.stack(losses).mean()
 
 
 def context_switch_loss(
-    scores: torch.Tensor,   # (N,)
-    gi_class: torch.Tensor, # (N,)
-    pair_hash: torch.Tensor,# (N,) canonical hash of (species, min(a,b), max(a,b))
+    scores: torch.Tensor,    # (N,)
+    gi_class: torch.Tensor,  # (N,)
+    ctx_group: torch.Tensor, # (N,) canonical hash of (source, species, min(a,b), max(a,b))
+    cov: torch.Tensor | None = None,
+    cov_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Within-pair cross-context ranking loss when the same (A, B) has different outcomes across contexts."""
+    """Within-(source, pair) caliper-weighted cross-context ranking loss."""
     if scores.numel() < 2:
         return scores.new_zeros((), dtype=torch.float32)
-    same_pair = pair_hash[:, None] == pair_hash[None, :]
+    same_pair = ctx_group[:, None] == ctx_group[None, :]
     higher = gi_class[:, None] > gi_class[None, :]
     valid = same_pair & higher
     if not valid.any():
         return scores.new_zeros((), dtype=torch.float32)
     diff = scores.float()[:, None] - scores.float()[None, :]
-    return F.softplus(-diff[valid] + 0.3).mean()
+    pair_loss = F.softplus(-diff + 0.35)
+    if cov is not None and cov_mask is not None:
+        w = _caliper_weights(cov.float(), cov_mask, cov.float(), cov_mask, sigma=0.75) * valid.float()
+        return (pair_loss * w).sum() / w.sum().clamp_min(1e-6)
+    return pair_loss[valid].mean()
+
+
+def paralog_contrast_loss(
+    scores: torch.Tensor,    # (N,)
+    gi_class: torch.Tensor,  # (N,)
+    og_group: torch.Tensor,  # (N,) >0 for within-OG paralog rows, 0 otherwise
+    cov: torch.Tensor | None = None,
+    cov_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Within-orthogroup caliper-matched ranking loss pushing SL paralog pairs above neutral paralog pairs."""
+    if scores.numel() < 2:
+        return scores.new_zeros((), dtype=torch.float32)
+    in_og = og_group > 0
+    same_og = (og_group[:, None] == og_group[None, :]) & in_og[:, None]
+    valid = same_og & (gi_class[:, None] == 1) & (gi_class[None, :] == 0)
+    if not valid.any():
+        return scores.new_zeros((), dtype=torch.float32)
+    diff = scores.float()[:, None] - scores.float()[None, :]
+    pair_loss = F.softplus(-diff + 0.5)
+    if cov is not None and cov_mask is not None:
+        w = _caliper_weights(cov.float(), cov_mask, cov.float(), cov_mask, sigma=0.75) * valid.float()
+        return (pair_loss * w).sum() / w.sum().clamp_min(1e-6)
+    return pair_loss[valid].mean()
 
 
 def cycle_oe_loss(
     scores: torch.Tensor,     # (4*M,) ordered as [ab, cd, ad, cb] blocks of size M
     z_epistasis: torch.Tensor,# (4*M,) standardized empirical epistasis (larger = more SL)
+    gi_class: torch.Tensor | None = None,  # (4*M,) in {-1, 0, +1}
 ) -> torch.Tensor:
-    """4-cycle marginal cancellation loss: (s_ab + s_cd) - (s_ad + s_cb) vs empirical contrast."""
+    """4-cycle marginal cancellation: signed swap margin + continuous contrast Huber loss."""
     n = scores.shape[0]
     m = n // 4
     if m == 0:
@@ -233,8 +374,17 @@ def cycle_oe_loss(
     s = scores[: 4 * m].float().view(m, 4)
     z = z_epistasis[: 4 * m].float().view(m, 4)
     pred_cyc = (s[:, 0] + s[:, 1]) - (s[:, 2] + s[:, 3])
-    true_cyc = (z[:, 0] + z[:, 1]) - (z[:, 2] + z[:, 3])
-    return F.huber_loss(pred_cyc, true_cyc, delta=1.5)
+    true_cyc = 2.0 * torch.tanh(((z[:, 0] + z[:, 1]) - (z[:, 2] + z[:, 3])) / 3.0)
+    loss = 0.15 * F.huber_loss(pred_cyc, true_cyc, delta=1.0)
+    if gi_class is not None:
+        g = gi_class[: 4 * m].view(m, 4)
+        # Signed swap direction: +1 when (ab, cd) is strictly more SL than (ad, cb), -1 when buffering
+        delta_g = (g[:, 0] + g[:, 1]) - (g[:, 2] + g[:, 3])
+        nz = delta_g != 0
+        if nz.any():
+            sgn = delta_g[nz].sign().float()
+            loss = loss + F.softplus(-pred_cyc[nz] * sgn + 0.5).mean()
+    return loss
 
 
 @torch.no_grad()

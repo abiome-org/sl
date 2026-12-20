@@ -10,128 +10,137 @@ The repository includes the following components.
 
 ## Benchmark (SLB)
 
-Genes across all seven species (`human`, *S. cerevisiae*, *S. pombe*, *B. subtilis*, *C. elegans*, *D. melanogaster*, *M. musculus*) are clustered into unified cross-species orthogroups (`OrthoDB` + paralog + `DIAMOND` + inter-species ortholog connected components) and split `50 / 16 / 34` into `train / val / test` so neither gene's orthogroup in a test pair appears in training in *any* species (`2,583,080` train / `210,090` val / `1,231,298` test pairs; `16,766` test SL positives and `5,024` test positive-buffering `gi_class == -1` pairs).
+Genes across all seven species (`human`, *S. cerevisiae*, *S. pombe*, *B. subtilis*, *C. elegans*, *D. melanogaster*, *M. musculus*) are clustered into unified cross-species orthogroups (`OrthoDB` + Ensembl paralogs + full-domain `DIAMOND` paralogs + inter-species ortholog connected components) and split `38 / 26 / 36` into `train / val / test` so neither gene's orthogroup in a held-out pair appears in training in *any* species. Training splits retain resolved calls (`gi_class ∈ {-1, 0, 1}`, `1,651,186` train pairs). Validation and test splits expose the full assayed library (`1,147,500` val pairs with `528,902` resolved; `2,912,609` test pairs with `1,360,267` resolved, including `18,534` SL positives and `5,424` positive-buffering `gi_class == -1` pairs), tagging unresolved gray-zone measurements as `gi_class == -2` (`label == -1`) so query gene degree cannot leak evaluation outcomes. Human rows carry cell-line-specific expression (`expr_min`) and DepMap single-gene fitness (`fit_a`, `fit_b`, falling back to pan-cancer means when a cell line is absent from DepMap).
 
 ### Headline Scalar (`SL-Score`, chance = `0.500`)
 
 `SL-Score` is the mean of the finite capability scores. Main first averages each capability over supported headline species. Context is specific to human screens.
 
-1. **Pathway** uses non-paralog four-cycle swaps. Each swap has four distinct endpoints. Different swaps can share genes. Additive gene effects cancel within a swap. Screens with fewer than 30 qualifying swaps use matched AUROC.
-2. **Polarity (`Pol`):** Stratified `matched_2d_auroc` separating synthetic lethality (`gi_class == +1`) from positive buffering epistasis (`gi_class == -1`) on expressed gene pairs (`expr_min >= 1.0`), controlling for `(min_fit, expr_min)` in human and `(min_fit, max_fit)` in non-human species.
-3. **Context (`Ctx`):** Multi-cell-line switching across identical human gene pairs assayed in `>= 4` contexts (`0.5 * sw_auroc + 0.5 * (0.5 + 0.5 * sw_rho)`).
-4. **Paralog (`Para`)** uses matched AUROC on expressed paralog pairs. Each pair belongs to one orthogroup. A lethal pair and its matched neutral comparison can belong to different orthogroups. The score can reward differences between families.
+1. **Pathway** uses non-paralog fitness-balanced four-cycle swaps on expressed pairs (`expr_min >= 1.0` in human). Each swap has four distinct endpoints and matches the non-additive fitness spread `|fit_a - fit_b| + |fit_c - fit_d|` across the SL and neutral diagonals so both additive (`f(A) + f(B)`) and non-additive (`max`, `min`, `|fit_a - fit_b|`) single-gene effects cancel. Screens with fewer than 30 qualifying swaps use pairwise caliper-matched AUROC on `(min_fit, max_fit, expr_min)` in human and `(min_fit, max_fit)` in non-human species (no unmatched fallback).
+2. **Polarity (`Pol`):** Pairwise caliper-matched AUROC separating synthetic lethality (`gi_class == +1`) from positive buffering epistasis (`gi_class == -1`) on expressed gene pairs (`expr_min >= 1.0`), controlling for `(min_fit, max_fit, expr_min)` in human and `(min_fit, max_fit)` in non-human species (no unmatched fallback).
+3. **Context (`Ctx`):** Multi-cell-line switching across identical human gene pairs assayed in `>= 4` expressed contexts (`expr_min >= 1.0`). Within each pair, predictions are percentile-ranked inside each context over the common set of pairs assayed across all of that pair's expressed contexts so context-blind predictors and arbitrary monotone per-screen transforms (`h_c(f(pair))`, including screen-wide SL prevalence shifts) score `0.500` exact, then combined from within-pair caliper-matched `sw_auroc` (matched on cell-line `expr_min`, `min_fit`, and `max_fit`) and partial Spearman `sw_rho` controlling for cell-line `expr_min` and `fit_a + fit_b` (`0.5 * sw_auroc + 0.5 * (0.5 + 0.5 * sw_rho)`).
+4. **Paralog (`Para`):** Within-orthogroup caliper-matched AUROC on expressed paralog pairs, comparing lethal and neutral pairs only inside the same orthogroup while controlling for `(min_fit, max_fit, expr_min)` in human and `(min_fit, max_fit)` in non-human species. Headline species averages require `>= 5` represented orthogroups and `>= 25` matched comparisons per species (yielding `human` and *S. cerevisiae* on both `val` and `test`).
 
 ### Generalization Tracks
-- **Main (`main`) & Human (`human`):** Unified 3-species headline (`human`, `scer`, `spom`, equal weight) plus the human slice (`273,008` test pairs, `4,048` SL positives, `2,566` positive-buffering pairs; `38,105` val pairs).
-- **Cross-Species (`xspecies`):** Uses nonhuman training pairs (`2,009,528` rows) and evaluates human pairs in held-out orthogroups (`273,008` test rows; `38,105` val rows). The split constrains SLB training labels while allowing unlabeled human molecular data during pretraining and target validation during model selection.
-- **Cross-Mechanism (`xmech`):** Trained strictly on KO/deletion mechanisms (`2,478,963` pairs: `CRISPR-KO`, `CRISPR-Cas12a`, `SGA`, `E-MAP`), tested on held-out knockdown orthogroups (`53,700` test pairs / `9,372` val pairs across `CRISPRi`, `RNAi`, and `RNAi x mutant`).
+- **Main (`main`) & Human (`human`):** Unified 3-species headline (`human`, `scer`, `spom`, equal weight) plus the human slice (`517,207` assayed / `290,412` resolved test pairs with `4,260` SL positives and `2,713` positive-buffering pairs; `183,957` assayed / `102,629` resolved val pairs).
+- **Cross-Species (`xspecies`):** Uses nonhuman training pairs (`1,264,555` rows) and evaluates human pairs in held-out orthogroups (`517,207` assayed test rows; `183,957` assayed val rows). The split constrains SLB training labels while allowing unlabeled human molecular data during pretraining and target validation during model selection.
+- **Cross-Mechanism (`xmech`):** Trained strictly on KO/deletion mechanisms (`1,589,543` pairs: `CRISPR-KO`, `CRISPR-Cas12a`, `SGA`, `E-MAP`), evaluated on held-out knockdown orthogroups (`104,304` assayed / `65,032` resolved test pairs and `40,536` assayed / `22,092` resolved val pairs across human `CRISPRi` and nonhuman `RNAi` / `RNAi x mutant`). Because `human` is the only headline species present in `xmech`, the `xmech` headline (`Pathway` and `Polarity`) scores human `CRISPRi` screens while nonhuman knockdown screens are reported in `species` diagnostics.
 
-SLB 1.1 derives buffering cutoffs from whole screens before splitting; validation and test labels stay fixed. `orthogroup_kfold_splits` in `src/sl/data.py` provides orthogroup-disjoint K-fold CV over any training split for out-of-fold calibration and model selection.
+SLB 1.2 derives buffering cutoffs from whole screens before splitting; validation and test labels stay fixed. `orthogroup_kfold_splits` in `src/sl/data.py` provides orthogroup-disjoint K-fold CV over any training split for out-of-fold calibration and model selection. Saved result JSONs record `benchmark_version` and `population_sha256`; `load_results` skips older benchmark versions and rejects population fingerprint mismatches.
 
-The standard bootstrap multiplies orthogroup multiplicities for each endpoint, including twice for two genes in one family. As a sensitivity analysis, `evaluate_df(..., distinct_groups=True)` counts each group once within a pair or a four-gene swap. In a matched AUROC comparison a group shared by the positive and negative pairs still contributes to both weights. Check the number of defined draws for each capability.
-
-The separate `paralog_sensitivity` record restricts matched lethal and neutral pairs to the same orthogroup within each screen. It omits unmatched fallbacks and reports the remaining comparisons, orthogroups, screens and studies per species. Its AUROC uses the usual study weighting with the retained positive counts. It has no effect on SL-Score.
+The standard bootstrap multiplies orthogroup multiplicities for each endpoint on cross-orthogroup comparisons, and weights within-orthogroup `Paralog` comparisons linearly by the sampled orthogroup multiplicity. As a sensitivity analysis, `evaluate_df(..., distinct_groups=True)` counts each group once within a pair or a four-gene swap. Check the number of defined draws for each capability.
 
 ## Leaderboards
 
-These tables use saved test results (`results/`). For model selection, use `slb leaderboard --track main --split val` (or `human`, `xspecies`, `xmech`); validation entries live in `results/val/` (where `cliff_sl` is currently scored during development before final test evaluation). The Human leaderboard includes the human subset of each Main submission. A model trained only on human labels can also submit a separate Human entry.
+The tables below show the saved SLB v1.2 test results (`results/`). For validation results, use `slb leaderboard --track main --split val` (or `human`, `xspecies`, `xmech`); validation entries live in `results/val/`. The Human leaderboard includes the human slice of each Main submission plus human-only submissions (`cilantro_sl`, `arc_virtual_cell`, `cellgemma_e4b_tokens`, `cellgemma_e4b_pert`). `cellgemma_e4b_zero_sl` is omitted from the registered v1.2 test tables because it covers `361,203 / 517,207` `human_test` rows and `70,379 / 104,304` `xmech_test` rows.
 
 ### Main Benchmark (Unified 3-Species Headline)
 
 | # | Model | Family | Year | SL-Score | Pathway | Polarity | Context | Paralog | Axes | TextFM | Raw AUROC | Lift@1% |
 |---|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|
-| 1 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.620** | 0.625 | 0.549 | 0.532 | 0.774 | 4/4 | no | 0.673 | 7.71x |
-| 2 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.620** | 0.619 | 0.560 | 0.557 | 0.744 | 4/4 | yes | 0.666 | 8.24x |
-| 3 | `synleaf` | PoE-VAE + RGCN + Omics | 2026 | **0.611** | 0.605 | 0.535 | 0.510 | 0.793 | 4/4 | yes | 0.627 | 5.67x |
-| 4 | `mit4sl` | Multi-Omics Triplet Metric | 2025 | **0.598** | 0.594 | 0.556 | 0.529 | 0.712 | 4/4 | no | 0.649 | 6.04x |
-| 5 | `musl` | Tri-Branch CNN+MLP+GNN | 2025 | **0.594** | 0.569 | 0.555 | 0.519 | 0.733 | 4/4 | no | 0.629 | 5.14x |
-| 6 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.590** | 0.624 | 0.551 | 0.519 | 0.668 | 4/4 | yes | 0.640 | 6.76x |
-| 7 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.581** | 0.600 | 0.546 | 0.500 | 0.678 | 4/4 | yes | 0.630 | 6.12x |
-| 8 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.578** | 0.570 | 0.544 | 0.500 | 0.698 | 4/4 | no | 0.618 | 5.07x |
-| 9 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.577** | 0.532 | 0.548 | 0.499 | 0.727 | 4/4 | no | 0.583 | 3.04x |
-| 10 | `bio_prior` | control | n/a | **0.575** | 0.546 | 0.502 | 0.500 | 0.751 | 4/4 | no | 0.582 | 4.72x |
-| 11 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.567** | 0.617 | 0.528 | 0.500 | 0.622 | 4/4 | yes | 0.581 | 2.55x |
-| 12 | `marginal_ridge` | control | n/a | **0.540** | 0.539 | 0.482 | 0.500 | 0.638 | 4/4 | no | 0.683 | 5.70x |
-| 13 | `cilantro_sl`* | Graph-Free Perturbation + Conformal | 2026 | **0.537** | 0.519 | 0.544 | 0.542 | 0.542 | 4/4 | no | 0.548 | 2.46x |
-| 14 | `arc_virtual_cell`* | Virtual Cell FM (Graph-Free) | 2025-26 | **0.518** | 0.520 | 0.523 | 0.502 | 0.526 | 4/4 | no | 0.533 | 1.85x |
-| 15 | `cellgemma_e4b_tokens`* | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.515** | 0.519 | 0.514 | 0.496 | 0.532 | 4/4 | yes | 0.539 | 1.41x |
-| 16 | `cellgemma_e4b_pert`* | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.512** | 0.527 | 0.490 | 0.520 | 0.510 | 4/4 | yes | 0.525 | 1.60x |
-| 17 | `min_expr_pan` | control | n/a | **0.511** | 0.520 | 0.501 | 0.500 | 0.521 | 4/4 | no | 0.552 | 2.06x |
-| 18 | `random` | control | n/a | **0.498** | 0.499 | 0.478 | 0.522 | 0.493 | 4/4 | no | 0.500 | 0.86x |
-| 19 | `single_fitness_only` | control | n/a | **0.495** | 0.517 | 0.471 | 0.500 | 0.492 | 4/4 | no | 0.642 | 3.03x |
-| 20 | `cellgemma_e4b_zero_sl`* | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.477** | 0.532 | 0.508 | 0.374 | 0.494 | 4/4 | yes | 0.464 | 0.99x |
-
-*\*`cilantro_sl`, `arc_virtual_cell`, and `cellgemma_e4b_*` are human-only graph-free models (`cellgemma_e4b_zero_sl` scores covered human subsets without non-human species).*
+| 1 | `cliff_sl` | Symbolic Physical Capacity (CMA-ES) | 2026 | **0.628** | 0.589 | 0.553 | 0.540 | 0.829 | 4/4 | no | 0.613 | 6.99x |
+| 2 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.618** | 0.665 | 0.548 | 0.510 | 0.748 | 4/4 | no | 0.672 | 8.88x |
+| 3 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.609** | 0.621 | 0.557 | 0.515 | 0.744 | 4/4 | yes | 0.674 | 9.20x |
+| 4 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.609** | 0.643 | 0.545 | 0.524 | 0.724 | 4/4 | yes | 0.673 | 9.41x |
+| 5 | `synleaf` | PoE-VAE + RGCN + Distillation | 2026 | **0.608** | 0.651 | 0.569 | 0.495 | 0.716 | 4/4 | yes | 0.684 | 9.81x |
+| 6 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.608** | 0.595 | 0.570 | 0.500 | 0.765 | 4/4 | no | 0.633 | 7.50x |
+| 7 | `mit4sl` | Multi-Omics Triplet GNN | 2025 | **0.600** | 0.603 | 0.547 | 0.522 | 0.728 | 4/4 | no | 0.638 | 7.45x |
+| 8 | `principia` | Principia (Looped J-FFN) | 2026 | **0.598** | 0.578 | 0.549 | 0.500 | 0.764 | 4/4 | no | 0.646 | 6.77x |
+| 9 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.596** | 0.594 | 0.556 | 0.500 | 0.733 | 4/4 | yes | 0.614 | 6.65x |
+| 10 | `musl` | Tri-Branch CNN+Stat+GNN | 2025 | **0.581** | 0.623 | 0.562 | 0.466 | 0.671 | 4/4 | no | 0.617 | 6.49x |
+| 11 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.577** | 0.622 | 0.538 | 0.500 | 0.648 | 4/4 | yes | 0.574 | 6.05x |
+| 12 | `bio_prior` | control |  | **0.574** | 0.583 | 0.501 | 0.500 | 0.712 | 4/4 | no | 0.580 | 4.45x |
+| 13 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.574** | 0.557 | 0.493 | 0.515 | 0.731 | 4/4 | no | 0.590 | 4.96x |
+| 14 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.572** | 0.541 | 0.505 | 0.500 | 0.743 | 4/4 | no | 0.575 | 3.41x |
+| 15 | `marginal_ridge` | control |  | **0.558** | 0.528 | 0.492 | 0.517 | 0.694 | 4/4 | no | 0.681 | 6.15x |
+| 16 | `single_fitness_only` | control |  | **0.530** | 0.507 | 0.511 | 0.537 | 0.564 | 4/4 | no | 0.639 | 3.40x |
+| 17 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.529** | 0.474 | 0.516 | 0.477 | 0.648 | 4/4 | no | 0.534 | 2.54x |
+| 18 | `wainberg_gls` | Zero-Shot Symbolic (GLS Co-Essentiality) | 2021 | **0.527** | 0.571 | 0.531 | 0.500 | 0.506 | 4/4 | no | 0.558 | 3.61x |
+| 19 | `min_expr_pan` | control |  | **0.517** | 0.512 | 0.493 | 0.500 | 0.562 | 4/4 | no | 0.551 | 2.18x |
+| 20 | `random` | control |  | **0.508** | 0.505 | 0.473 | 0.499 | 0.554 | 4/4 | no | 0.496 | 0.95x |
+| 21 | `fba_gpr` | Zero-Shot Metabolic Stoichiometry (FBA+GPR) | 2011 | **0.499** | 0.507 | 0.502 | 0.500 | 0.487 | 4/4 | no | 0.501 | 1.38x |
 
 ### Human Orthogroup-Disjoint Slice
 
 | # | Model | Family | Year | SL-Score | Pathway | Polarity | Context | Paralog | Axes | TextFM | Raw AUROC | Lift@1% |
 |---|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|
-| 1 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.621** | 0.639 | 0.571 | 0.532 | 0.742 | 4/4 | no | 0.695 | 6.04x |
-| 2 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.608** | 0.605 | 0.568 | 0.557 | 0.702 | 4/4 | yes | 0.673 | 6.71x |
-| 3 | `cilantro_sl` | Graph-Free Perturbation + Conformal | 2026 | **0.590** | 0.557 | 0.632 | 0.542 | 0.627 | 4/4 | no | 0.645 | 5.10x |
-| 4 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.587** | 0.565 | 0.582 | 0.499 | 0.702 | 4/4 | no | 0.611 | 4.47x |
-| 5 | `mit4sl` | Multi-Omics Triplet Metric | 2025 | **0.587** | 0.610 | 0.552 | 0.529 | 0.657 | 4/4 | no | 0.655 | 4.43x |
-| 6 | `musl` | Tri-Branch CNN+MLP+GNN | 2025 | **0.582** | 0.555 | 0.555 | 0.519 | 0.698 | 4/4 | no | 0.616 | 4.44x |
-| 7 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.581** | 0.634 | 0.496 | 0.500 | 0.694 | 4/4 | yes | 0.613 | 3.47x |
-| 8 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.567** | 0.607 | 0.554 | 0.519 | 0.591 | 4/4 | yes | 0.637 | 4.33x |
-| 9 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.562** | 0.574 | 0.512 | 0.500 | 0.662 | 4/4 | yes | 0.597 | 3.60x |
-| 10 | `synleaf` | PoE-VAE + RGCN + Omics | 2026 | **0.561** | 0.543 | 0.526 | 0.510 | 0.664 | 4/4 | yes | 0.615 | 3.92x |
-| 11 | `bio_prior` | control | n/a | **0.559** | 0.518 | 0.487 | 0.500 | 0.731 | 4/4 | no | 0.607 | 4.69x |
-| 12 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.556** | 0.580 | 0.538 | 0.500 | 0.605 | 4/4 | no | 0.600 | 2.68x |
-| 13 | `arc_virtual_cell` | Virtual Cell FM (Graph-Free) | 2025-26 | **0.552** | 0.561 | 0.570 | 0.502 | 0.577 | 4/4 | no | 0.598 | 3.27x |
-| 14 | `cellgemma_e4b_tokens` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.548** | 0.557 | 0.542 | 0.496 | 0.597 | 4/4 | yes | 0.618 | 1.94x |
-| 15 | `min_expr_pan` | control | n/a | **0.532** | 0.561 | 0.504 | 0.500 | 0.564 | 4/4 | no | 0.657 | 3.91x |
-| 16 | `cellgemma_e4b_pert` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.525** | 0.581 | 0.469 | 0.520 | 0.530 | 4/4 | yes | 0.576 | 2.53x |
-| 17 | `marginal_ridge` | control | n/a | **0.515** | 0.540 | 0.436 | 0.500 | 0.584 | 4/4 | no | 0.662 | 5.51x |
-| 18 | `single_fitness_only` | control | n/a | **0.499** | 0.531 | 0.454 | 0.500 | 0.511 | 4/4 | no | 0.623 | 2.23x |
-| 19 | `random` | control | n/a | **0.496** | 0.480 | 0.446 | 0.522 | 0.535 | 4/4 | no | 0.497 | 0.36x |
-| 20 | `cellgemma_e4b_zero_sl` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.477** | 0.532 | 0.508 | 0.374 | 0.494 | 4/4 | yes | 0.464 | 0.99x |
+| 1 | `cliff_sl` | Symbolic Physical Capacity (CMA-ES) | 2026 | **0.643** | 0.601 | 0.639 | 0.540 | 0.791 | 4/4 | no | 0.672 | 11.06x |
+| 2 | `principia` | Principia (Looped J-FFN) | 2026 | **0.632** | 0.613 | 0.637 | 0.500 | 0.777 | 4/4 | no | 0.705 | 10.75x |
+| 3 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.610** | 0.631 | 0.564 | 0.510 | 0.733 | 4/4 | no | 0.706 | 8.03x |
+| 4 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.609** | 0.544 | 0.576 | 0.500 | 0.816 | 4/4 | no | 0.627 | 4.95x |
+| 5 | `mit4sl` | Multi-Omics Triplet GNN | 2025 | **0.604** | 0.567 | 0.564 | 0.522 | 0.762 | 4/4 | no | 0.661 | 5.94x |
+| 6 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.602** | 0.598 | 0.587 | 0.500 | 0.724 | 4/4 | yes | 0.593 | 3.44x |
+| 7 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.602** | 0.568 | 0.566 | 0.500 | 0.772 | 4/4 | no | 0.676 | 7.09x |
+| 8 | `synleaf` | PoE-VAE + RGCN + Distillation | 2026 | **0.596** | 0.640 | 0.569 | 0.495 | 0.680 | 4/4 | yes | 0.693 | 7.19x |
+| 9 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.594** | 0.604 | 0.559 | 0.524 | 0.690 | 4/4 | yes | 0.683 | 6.98x |
+| 10 | `cilantro_sl` | Graph-Free Perturbation + Conformal | 2026 | **0.592** | 0.566 | 0.619 | 0.533 | 0.650 | 4/4 | no | 0.685 | 5.26x |
+| 11 | `arc_virtual_cell` | Virtual Cell FM (Graph-Free) | 2025-26 | **0.591** | 0.589 | 0.594 | 0.518 | 0.662 | 4/4 | no | 0.671 | 4.72x |
+| 12 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.589** | 0.593 | 0.562 | 0.515 | 0.688 | 4/4 | yes | 0.688 | 7.13x |
+| 13 | `musl` | Tri-Branch CNN+Stat+GNN | 2025 | **0.579** | 0.617 | 0.563 | 0.466 | 0.669 | 4/4 | no | 0.638 | 5.69x |
+| 14 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.575** | 0.483 | 0.555 | 0.477 | 0.786 | 4/4 | no | 0.590 | 4.76x |
+| 15 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.564** | 0.517 | 0.506 | 0.515 | 0.717 | 4/4 | no | 0.605 | 6.53x |
+| 16 | `marginal_ridge` | control |  | **0.562** | 0.545 | 0.473 | 0.517 | 0.713 | 4/4 | no | 0.662 | 6.75x |
+| 17 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.559** | 0.573 | 0.554 | 0.500 | 0.610 | 4/4 | yes | 0.551 | 5.02x |
+| 18 | `bio_prior` | control |  | **0.558** | 0.546 | 0.506 | 0.500 | 0.680 | 4/4 | no | 0.607 | 4.11x |
+| 19 | `cellgemma_e4b_pert` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.551** | 0.547 | 0.526 | 0.534 | 0.596 | 4/4 | yes | 0.613 | 2.97x |
+| 20 | `single_fitness_only` | control |  | **0.543** | 0.511 | 0.538 | 0.537 | 0.586 | 4/4 | no | 0.612 | 2.94x |
+| 21 | `min_expr_pan` | control |  | **0.534** | 0.535 | 0.479 | 0.500 | 0.624 | 4/4 | no | 0.653 | 4.55x |
+| 22 | `wainberg_gls` | Zero-Shot Symbolic (GLS Co-Essentiality) | 2021 | **0.533** | 0.608 | 0.542 | 0.500 | 0.483 | 4/4 | no | 0.578 | 4.25x |
+| 23 | `cellgemma_e4b_tokens` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.516** | 0.509 | 0.555 | 0.538 | 0.462 | 4/4 | yes | 0.640 | 3.97x |
+| 24 | `random` | control |  | **0.502** | 0.492 | 0.469 | 0.499 | 0.550 | 4/4 | no | 0.504 | 0.74x |
+| 25 | `fba_gpr` | Zero-Shot Metabolic Stoichiometry (FBA+GPR) | 2011 | **0.495** | 0.510 | 0.503 | 0.500 | 0.468 | 4/4 | no | 0.501 | 2.27x |
 
 ### Cross-Species Zero-Shot Human (`xspecies`, zero human SL pairs in training)
 
 | # | Model | Family | Year | SL-Score | Pathway | Polarity | Context | Paralog | Axes | TextFM | Raw AUROC | Lift@1% |
 |---|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|
-| 1 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.591** | 0.611 | 0.518 | 0.500 | 0.735 | 4/4 | no | 0.630 | 5.01x |
-| 2 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.585** | 0.611 | 0.559 | 0.500 | 0.669 | 4/4 | yes | 0.628 | 2.74x |
-| 3 | `synleaf` | PoE-VAE + RGCN + Omics | 2026 | **0.582** | 0.616 | 0.519 | 0.500 | 0.693 | 4/4 | yes | 0.606 | 3.66x |
-| 4 | `bio_prior` | control | n/a | **0.559** | 0.518 | 0.487 | 0.500 | 0.731 | 4/4 | no | 0.607 | 4.69x |
-| 5 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.549** | 0.564 | 0.471 | 0.500 | 0.662 | 4/4 | yes | 0.592 | 2.15x |
-| 6 | `musl` | Tri-Branch CNN+MLP+GNN | 2025 | **0.546** | 0.547 | 0.471 | 0.500 | 0.668 | 4/4 | no | 0.582 | 4.15x |
-| 7 | `mit4sl` | Multi-Omics Triplet Metric | 2025 | **0.545** | 0.553 | 0.497 | 0.500 | 0.628 | 4/4 | no | 0.553 | 3.19x |
-| 8 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.537** | 0.529 | 0.504 | 0.500 | 0.615 | 4/4 | yes | 0.597 | 3.30x |
-| 9 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.535** | 0.512 | 0.532 | 0.500 | 0.598 | 4/4 | no | 0.563 | 1.64x |
-| 10 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.534** | 0.525 | 0.497 | 0.500 | 0.616 | 4/4 | no | 0.576 | 1.27x |
-| 11 | `min_expr_pan` | control | n/a | **0.532** | 0.561 | 0.504 | 0.500 | 0.564 | 4/4 | no | 0.657 | 3.91x |
-| 12 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.526** | 0.564 | 0.490 | 0.500 | 0.551 | 4/4 | yes | 0.547 | 2.43x |
-| 13 | `random` | control | n/a | **0.518** | 0.521 | 0.507 | 0.544 | 0.498 | 4/4 | no | 0.500 | 0.50x |
-| 14 | `marginal_ridge` | control | n/a | **0.512** | 0.531 | 0.434 | 0.500 | 0.584 | 4/4 | no | 0.636 | 3.29x |
-| 15 | `single_fitness_only` | control | n/a | **0.499** | 0.531 | 0.454 | 0.500 | 0.511 | 4/4 | no | 0.623 | 2.23x |
+| 1 | `cliff_sl` | Symbolic Physical Capacity (CMA-ES) | 2026 | **0.644** | 0.601 | 0.640 | 0.544 | 0.791 | 4/4 | no | 0.672 | 11.08x |
+| 2 | `principia` | Principia (Looped J-FFN) | 2026 | **0.629** | 0.638 | 0.615 | 0.504 | 0.760 | 4/4 | no | 0.715 | 10.03x |
+| 3 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.602** | 0.568 | 0.566 | 0.500 | 0.772 | 4/4 | no | 0.676 | 7.09x |
+| 4 | `mit4sl` | Multi-Omics Triplet GNN | 2025 | **0.601** | 0.597 | 0.519 | 0.500 | 0.789 | 4/4 | no | 0.604 | 5.58x |
+| 5 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.585** | 0.591 | 0.555 | 0.500 | 0.693 | 4/4 | yes | 0.610 | 3.16x |
+| 6 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.583** | 0.550 | 0.526 | 0.500 | 0.756 | 4/4 | no | 0.609 | 3.24x |
+| 7 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.581** | 0.531 | 0.484 | 0.500 | 0.809 | 4/4 | yes | 0.571 | 4.25x |
+| 8 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.575** | 0.483 | 0.555 | 0.477 | 0.786 | 4/4 | no | 0.590 | 4.76x |
+| 9 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.574** | 0.560 | 0.544 | 0.500 | 0.692 | 4/4 | no | 0.594 | 3.99x |
+| 10 | `synleaf` | PoE-VAE + RGCN + Distillation | 2026 | **0.560** | 0.517 | 0.525 | 0.500 | 0.699 | 4/4 | yes | 0.562 | 2.99x |
+| 11 | `bio_prior` | control |  | **0.558** | 0.546 | 0.506 | 0.500 | 0.680 | 4/4 | no | 0.607 | 4.11x |
+| 12 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.554** | 0.519 | 0.528 | 0.500 | 0.669 | 4/4 | yes | 0.536 | 2.29x |
+| 13 | `musl` | Tri-Branch CNN+Stat+GNN | 2025 | **0.550** | 0.543 | 0.516 | 0.500 | 0.642 | 4/4 | no | 0.581 | 2.40x |
+| 14 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.548** | 0.473 | 0.467 | 0.500 | 0.751 | 4/4 | no | 0.564 | 2.30x |
+| 15 | `single_fitness_only` | control |  | **0.543** | 0.511 | 0.538 | 0.537 | 0.586 | 4/4 | no | 0.612 | 2.94x |
+| 16 | `min_expr_pan` | control |  | **0.534** | 0.535 | 0.479 | 0.500 | 0.624 | 4/4 | no | 0.653 | 4.55x |
+| 17 | `wainberg_gls` | Zero-Shot Symbolic (GLS Co-Essentiality) | 2021 | **0.533** | 0.608 | 0.542 | 0.500 | 0.483 | 4/4 | no | 0.578 | 4.25x |
+| 18 | `marginal_ridge` | control |  | **0.523** | 0.471 | 0.495 | 0.517 | 0.608 | 4/4 | no | 0.628 | 3.59x |
+| 19 | `fba_gpr` | Zero-Shot Metabolic Stoichiometry (FBA+GPR) | 2011 | **0.495** | 0.510 | 0.503 | 0.500 | 0.468 | 4/4 | no | 0.501 | 2.27x |
+| 20 | `random` | control |  | **0.493** | 0.495 | 0.495 | 0.480 | 0.503 | 4/4 | no | 0.501 | 0.99x |
+| 21 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.487** | 0.462 | 0.452 | 0.500 | 0.535 | 4/4 | yes | 0.443 | 0.97x |
 
 ### Cross-Mechanism (`xmech`: KO/Deletion → Knockdown CRISPRi/RNAi)
 
 | # | Model | Family | Year | SL-Score | Pathway | Polarity | Context | Paralog | Axes | TextFM | Raw AUROC | Lift@1% |
 |---|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|
-| 1 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.579** | 0.631 | 0.526 | n/a | n/a | 2/4 | no | 0.637 | 5.03x |
-| 2 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.576** | 0.651 | 0.501 | n/a | n/a | 2/4 | yes | 0.627 | 3.27x |
-| 3 | `mit4sl` | Multi-Omics Triplet Metric | 2025 | **0.560** | 0.588 | 0.532 | n/a | n/a | 2/4 | no | 0.630 | 6.19x |
-| 4 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.557** | 0.530 | 0.583 | n/a | n/a | 2/4 | no | 0.542 | 0.90x |
-| 5 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.548** | 0.603 | 0.492 | n/a | n/a | 2/4 | yes | 0.602 | 4.22x |
-| 6 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.540** | 0.599 | 0.482 | n/a | n/a | 2/4 | yes | 0.578 | 3.21x |
-| 7 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.531** | 0.605 | 0.457 | n/a | n/a | 2/4 | yes | 0.591 | 5.80x |
-| 8 | `random` | control | n/a | **0.531** | 0.487 | 0.574 | n/a | n/a | 2/4 | no | 0.494 | 0.90x |
-| 9 | `cellgemma_e4b_pert` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.529** | 0.567 | 0.492 | n/a | n/a | 2/4 | yes | 0.485 | 1.49x |
-| 10 | `cilantro_sl` | Graph-Free Perturbation + Conformal | 2026 | **0.524** | 0.526 | 0.522 | n/a | n/a | 2/4 | no | 0.570 | 3.01x |
-| 11 | `arc_virtual_cell` | Virtual Cell FM (Graph-Free) | 2025-26 | **0.523** | 0.553 | 0.494 | n/a | n/a | 2/4 | no | 0.506 | 1.47x |
-| 12 | `cellgemma_e4b_zero_sl` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.515** | 0.555 | 0.475 | n/a | n/a | 2/4 | yes | 0.468 | 1.53x |
-| 13 | `musl` | Tri-Branch CNN+MLP+GNN | 2025 | **0.507** | 0.549 | 0.464 | n/a | n/a | 2/4 | no | 0.549 | 3.15x |
-| 14 | `min_expr_pan` | control | n/a | **0.493** | 0.567 | 0.420 | n/a | n/a | 2/4 | no | 0.513 | 0.95x |
-| 15 | `cellgemma_e4b_tokens` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.483** | 0.481 | 0.486 | n/a | n/a | 2/4 | yes | 0.489 | 0.62x |
-| 16 | `synleaf` | PoE-VAE + RGCN + Omics | 2026 | **0.476** | 0.462 | 0.490 | n/a | n/a | 2/4 | yes | 0.543 | 2.53x |
-| 17 | `single_fitness_only` | control | n/a | **0.473** | 0.543 | 0.404 | n/a | n/a | 2/4 | no | 0.554 | 2.00x |
-| 18 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.458** | 0.497 | 0.420 | n/a | n/a | 2/4 | no | 0.537 | 0.36x |
-| 19 | `bio_prior` | control | n/a | **0.450** | 0.559 | 0.341 | n/a | n/a | 2/4 | no | 0.565 | 5.10x |
-| 20 | `marginal_ridge` | control | n/a | **0.429** | 0.499 | 0.358 | n/a | n/a | 2/4 | no | 0.521 | 0.92x |
+| 1 | `cliff_sl` | Symbolic Physical Capacity (CMA-ES) | 2026 | **0.627** | 0.668 | 0.586 | n/a | n/a | 2/4 | no | 0.574 | 3.04x |
+| 2 | `wainberg_gls` | Zero-Shot Symbolic (GLS Co-Essentiality) | 2021 | **0.625** | 0.657 | 0.592 | n/a | n/a | 2/4 | no | 0.605 | 6.17x |
+| 3 | `musl` | Tri-Branch CNN+Stat+GNN | 2025 | **0.613** | 0.640 | 0.587 | n/a | n/a | 2/4 | no | 0.509 | 2.20x |
+| 4 | `principia` | Principia (Looped J-FFN) | 2026 | **0.600** | 0.635 | 0.565 | n/a | n/a | 2/4 | no | 0.625 | 6.03x |
+| 5 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.598** | 0.586 | 0.611 | n/a | n/a | 2/4 | yes | 0.527 | 1.00x |
+| 6 | `synleaf` | PoE-VAE + RGCN + Distillation | 2026 | **0.590** | 0.671 | 0.508 | n/a | n/a | 2/4 | yes | 0.605 | 3.33x |
+| 7 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.583** | 0.520 | 0.646 | n/a | n/a | 2/4 | yes | 0.556 | 2.17x |
+| 8 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.578** | 0.552 | 0.603 | n/a | n/a | 2/4 | yes | 0.512 | 2.35x |
+| 9 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.570** | 0.610 | 0.529 | n/a | n/a | 2/4 | yes | 0.570 | 3.77x |
+| 10 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.566** | 0.607 | 0.524 | n/a | n/a | 2/4 | no | 0.566 | 2.65x |
+| 11 | `single_fitness_only` | control |  | **0.558** | 0.502 | 0.614 | n/a | n/a | 2/4 | no | 0.508 | 1.66x |
+| 12 | `mit4sl` | Multi-Omics Triplet GNN | 2025 | **0.555** | 0.594 | 0.517 | n/a | n/a | 2/4 | no | 0.561 | 1.08x |
+| 13 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.549** | 0.520 | 0.577 | n/a | n/a | 2/4 | no | 0.515 | 1.89x |
+| 14 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.539** | 0.533 | 0.545 | n/a | n/a | 2/4 | no | 0.572 | 1.93x |
+| 15 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.521** | 0.508 | 0.533 | n/a | n/a | 2/4 | no | 0.495 | 0.42x |
+| 16 | `bio_prior` | control |  | **0.511** | 0.562 | 0.461 | n/a | n/a | 2/4 | no | 0.551 | 3.52x |
+| 17 | `random` | control |  | **0.507** | 0.521 | 0.493 | n/a | n/a | 2/4 | no | 0.513 | 1.48x |
+| 18 | `fba_gpr` | Zero-Shot Metabolic Stoichiometry (FBA+GPR) | 2011 | **0.503** | 0.502 | 0.503 | n/a | n/a | 2/4 | no | 0.502 | 1.72x |
+| 19 | `marginal_ridge` | control |  | **0.493** | 0.537 | 0.450 | n/a | n/a | 2/4 | no | 0.481 | 1.56x |
+| 20 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.478** | 0.426 | 0.530 | n/a | n/a | 2/4 | no | 0.492 | 1.60x |
+| 21 | `min_expr_pan` | control |  | **0.470** | 0.553 | 0.387 | n/a | n/a | 2/4 | no | 0.474 | 0.71x |
 
 ## RL Environments
 
