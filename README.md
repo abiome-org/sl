@@ -4,7 +4,7 @@ Models, evaluation benchmarks, and RL environments for mechanistic synthetic let
 
 The repository includes the following components.
 - **Principia** ([src/principia/](src/principia/), [models/principia/](models/principia/)) — bidirectional looped encoder with Distributional `J-FFN`, relational equality-biased attention (`same_gene`, `same_background`), monomodal EMA-JEPA + `SIGReg` pretraining, `Cycle OE` + cumulative-link post-training, and Deep Optimal Stopping (DOS).
-- **Models & baselines** ([models/](models/)) — `CliffSL` (zero-shot physical capacity-cliff model), `13` supervised literature reference implementations (`15` scored configurations), plus `5` shortcut and prior controls.
+- **Models & baselines** ([models/](models/)) — `CliffSL` (physical capacity-cliff model calibrated with CMA-ES on `train`, zero human SL labels on `xspecies`), `4` zero-shot symbolic baselines (`daisy`, `isle`, `wainberg_gls`, `fba_gpr`), `13` supervised literature reference implementations (`14` registered scored configurations; `cellgemma_e4b_zero_sl` is unregistered on v1.2 `test` due to partial coverage), plus `5` shortcut and prior controls.
 - **SLB** ([src/sl/](src/sl/)) — an orthogroup-disjoint, 3-class signed-epistasis (`gi_class ∈ {-1, 0, 1}`) benchmark with a single four-capability headline scalar (`SL-Score`) and four headline tracks (`main`, `human`, `xspecies`, `xmech`).
 - **RL environments** ([src/sl/env.py](src/sl/env.py)) — `LatentEpistasisEnv` for polarity-aware verifiable-reward ranking RL and `ActiveDiscoveryEnv` for budgeted sequential discovery.
 
@@ -32,7 +32,7 @@ The standard bootstrap multiplies orthogroup multiplicities for each endpoint on
 
 ## Leaderboards
 
-The tables below show the saved SLB v1.2 test results (`results/`). For validation results, use `slb leaderboard --track main --split val` (or `human`, `xspecies`, `xmech`); validation entries live in `results/val/`. The Human leaderboard includes the human slice of each Main submission plus human-only submissions (`cilantro_sl`, `arc_virtual_cell`, `cellgemma_e4b_tokens`, `cellgemma_e4b_pert`). `cellgemma_e4b_zero_sl` is omitted from the registered v1.2 test tables because it covers `361,203 / 517,207` `human_test` rows and `70,379 / 104,304` `xmech_test` rows.
+The tables below show the saved SLB v1.2 test results (`results/`). For validation results, use `slb leaderboard --track main --split val` (or `human`, `xspecies`, `xmech`); validation entries live in `results/val/` (pre-v1.2 literature entries there are skipped by `load_results`). The Human leaderboard includes the human slice of each Main submission plus human-only submissions (`cilantro_sl`, `arc_virtual_cell`, `cellgemma_e4b_tokens`, `cellgemma_e4b_pert`). `cellgemma_e4b_zero_sl` is omitted from the registered v1.2 test tables because it covers `361,203 / 517,207` `human_test` rows and `70,379 / 104,304` `xmech_test` rows.
 
 ### Main Benchmark (Unified 3-Species Headline)
 
@@ -171,7 +171,7 @@ slb leaderboard --track main
 slb leaderboard --track human --split val
 slb env-check
 
-# Score CliffSL (zero SL labels) or Principia v1 on validation tracks
+# Score CliffSL (CMA-ES on train; zero human SL labels on xspecies) or Principia v1 on validation tracks
 python models/cliff_sl/train.py --split val --tracks main,xspecies,xmech --seeds 42,101
 python models/principia/train.py --split val --tracks main,xspecies,xmech --seeds 42,101
 
@@ -208,7 +208,8 @@ src/principia/
 models/
   _common.py           # Full-data training utilities, epoch sampler, GPU device helper & multi-track harness
   controls.py          # random, single_fitness_only, min_expr_pan, marginal_ridge, bio_prior
-  cliff_sl/            # model.py + train.py — CliffSL: zero-shot asymmetric viability-cliff & capacity-margin model
+  symbolic_baselines.py # Zero-shot symbolic baselines: daisy, isle, wainberg_gls, fba_gpr
+  cliff_sl/            # model.py + cma.py + train.py — CliffSL: asymmetric viability-cliff & capacity-margin model (CMA-ES)
   principia/           # train.py — Principia v1 multi-track SLB entrypoint
   arc_virtual_cell/    # model.py + train.py — State SE-600M + Stack Large (graph-free)
   cellgemma/           # model.py + train.py — CellGemma-E4B frontier virtual-cell reference (out-of-protocol)
@@ -223,5 +224,5 @@ models/
   slxgo/               # model.py + train.py — SLxGO+: ontology semantics + TopologyApproxNet + cell transcriptomics
   synleaf/             # model.py + train.py — SynLeaF: PoE-VAE + inductive R-GCN + UMT/UME fusion
   tahoe_pie/           # model.py + train.py — Tahoe-x1 3B + Arc PIE Perceiver-IO
-results/               # Published test scores and a separate val/ subdirectory
+results/               # Published SLB v1.2 test scores and a separate val/ subdirectory
 ```
