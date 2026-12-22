@@ -172,6 +172,84 @@ def _gls_whiten(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return (Dg / np.maximum(np.linalg.norm(Dg, axis=0, keepdims=True), 1e-6)).T.astype(np.float32), obs
 
 
+def _fit_rasch_tcga_null(T_al: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    """Fit exact max-entropy Bernoulli null p_ti = sigmoid(a_t + b_i) matching row and column margins.
+
+    Returns (E_uniq, g_uid, max_p) where E_uniq[u, v] = sum_t p_t(u) p_t(v) over unique column counts
+    and g_uid maps each gene index to its row/col in E_uniq (0 is reserved for zero-count genes).
+    """
+    r = T_al.sum(1).astype(np.float64)
+    c = T_al.sum(0).astype(np.float64)
+    M = r.sum()
+    if M <= 0:
+        return np.zeros((1, 1), dtype=np.float32), np.zeros(T_al.shape[1], dtype=np.int32), 0.0
+    r_vals, r_cnt = np.unique(r, return_counts=True)
+    c_vals, c_inv, c_cnt = np.unique(c, return_inverse=True, return_counts=True)
+    rm, cm = r_vals > 0, c_vals > 0
+    rv, rc = r_vals[rm], r_cnt[rm].astype(np.float64)
+    cv, cc = c_vals[cm], c_cnt[cm].astype(np.float64)
+    p0 = float(np.clip(M / (rc.sum() * cc.sum()), 1e-6, 1.0 - 1e-6))
+    a = np.log(np.clip(rv / max(cc.sum(), 1.0), 1e-8, 1.0 - 1e-8)) - np.log(p0)
+    cp = np.clip(cv / max(rc.sum(), 1.0), 1e-8, 1.0 - 1e-8)
+    b = np.log(cp) - np.log(1.0 - cp)
+    for _ in range(50):
+        P = 1.0 / (1.0 + np.exp(-np.clip(a[:, None] + b[None, :], -30.0, 30.0)))
+        gr = P @ cc - rv
+        a -= np.clip(gr / np.maximum((P * (1.0 - P)) @ cc, 1e-12), -5.0, 5.0)
+        P = 1.0 / (1.0 + np.exp(-np.clip(a[:, None] + b[None, :], -30.0, 30.0)))
+        gc = P.T @ rc - cv
+        b -= np.clip(gc / np.maximum((P * (1.0 - P)).T @ rc, 1e-12), -5.0, 5.0)
+        b_mean = b.mean()
+        b -= b_mean
+        a += b_mean
+        if max(float(np.max(np.abs(gr))), float(np.max(np.abs(gc)))) < 1e-4:
+            break
+    P = 1.0 / (1.0 + np.exp(-np.clip(a[:, None] + b[None, :], -30.0, 30.0)))
+    E_nz = (P.T * rc[None, :]) @ P
+    E_uniq = np.zeros((len(cv) + 1, len(cv) + 1), dtype=np.float32)
+    E_uniq[1:, 1:] = E_nz.astype(np.float32)
+    # Map nonzero unique-count buckets to 1..len(cv), leaving zero-count genes at 0
+    uid_map = np.zeros(len(c_vals), dtype=np.int32)
+    uid_map[cm] = np.arange(1, len(cv) + 1, dtype=np.int32)
+    return E_uniq, uid_map[c_inv], float(P.max())
+
+
+def _load_phylo_matrix(evo_dir: Path, rel: str, fn: str) -> tuple[np.ndarray, list[str]]:
+    """Load phylogenetic loss/absence matrix, masking out-of-risk branches or recovering censored tips."""
+    p = evo_dir / rel
+    gdf = pl.read_parquet(p / "genes.parquet")
+    gc = "gene" if "gene" in gdf.columns else gdf.columns[0]
+    genes = [str(x) for x in gdf[gc].to_list()]
+    if fn == "loss.npz":
+        L = sp.load_npz(p / fn).toarray().astype(np.float32)
+        ar_path = p / "atrisk.npz"
+        if ar_path.exists():
+            AR = sp.load_npz(ar_path).toarray() > 0
+            L = np.where(AR, L, np.nan)
+        return L, genes
+    # Tip absent.npz archives zero out genes above the censoring threshold; recover (~atrisk | loss) on matched tree tips.
+    lp = evo_dir / f"{rel}_loss"
+    if (lp / "loss.npz").exists() and (lp / "atrisk.npz").exists() and (lp / "units.parquet").exists() and (p / "units.parquet").exists():
+        un_tip = pl.read_parquet(p / "units.parquet")
+        un_los = pl.read_parquet(lp / "units.parquet")
+        l_rows = [r for r in un_los.with_row_index("_i").to_dicts() if r.get("n_leaves") == 1]
+        if "label" in un_los.columns and "unit" in un_tip.columns:
+            lmap = {r["label"]: r["_i"] for r in l_rows}
+            li = [lmap[u] for u in un_tip["unit"].to_list() if u in lmap]
+        elif "taxid" in un_los.columns and "taxid" in un_tip.columns:
+            lmap = {r["taxid"]: r["_i"] for r in l_rows}
+            li = [lmap[t] for t in un_tip["taxid"].to_list() if t in lmap]
+        else:
+            li = []
+        if li:
+            lgdf = pl.read_parquet(lp / "genes.parquet")
+            lgc = "gene" if "gene" in lgdf.columns else lgdf.columns[0]
+            L = sp.load_npz(lp / "loss.npz")[li].toarray() > 0
+            AR = sp.load_npz(lp / "atrisk.npz")[li].toarray() > 0
+            return ((~AR) | L).astype(np.float32), [str(x) for x in lgdf[lgc].to_list()]
+    return sp.load_npz(p / fn).toarray().astype(np.float32), genes
+
+
 class SymbolicBaselineSuite:
     """Shared low-memory precomputation and exact evaluation for DAISY, ISLE, Wainberg-GLS, and FBA+GPR."""
 
@@ -235,17 +313,13 @@ class SymbolicBaselineSuite:
         ).astype(np.float32)
         T_al = np.nan_to_num(_align(T_mat, tg, g2h, Gh), nan=0.0)
         self.tcga_obs = T_al.sum(0) >= 5
-        # Burden-adjusted expected co-inactivation rate: E_ij = sum_t (r_t * c_i * c_j / N_tot)
-        r_burd = T_al.sum(1, keepdims=True)
-        tot_events = max(float(T_al.sum()), 1.0)
-        # Store sparse/compact (G, T) binary float32? 19374 x 9026 float32 = 700 MB; keep uint8 or sparse CSR!
+        # Store compact CSR (G, T) for fast observed co-inactivation dot products
         self.T_csr = sp.csr_matrix(T_al.T)
-        g_cnt = T_al.sum(0)
-        self.tcga_exp_factor = float((r_burd * r_burd).sum()) / (tot_events * tot_events)
-        self.tcga_gcnt = g_cnt.astype(np.float32)
+        # Exact max-entropy Bernoulli null matching both tumor burden and gene frequency margins (0 < p_ti < 1)
+        self.tcga_E_uniq, self.tcga_g_uid, self.tcga_max_p = _fit_rasch_tcga_null(T_al)
         del T_mat, T_al
 
-        # Phylogenetic presence/absence profiles
+        # Phylogenetic presence/absence profiles (at-risk masked for loss matrices; uncensored tips recovered from *_loss)
         self.phylo: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         for sp_n, rel, fn in (
             ("human", "loss_human_eukaryota", "loss.npz"),
@@ -253,12 +327,10 @@ class SymbolicBaselineSuite:
             ("spom", "fungi_spom", "absent.npz"),
             ("bsub", "loss_bsub_bacteria", "loss.npz"),
         ):
-            p = self.d / "evo" / rel
-            M = sp.load_npz(p / fn).toarray().astype(np.float32)
-            gdf = pl.read_parquet(p / "genes.parquet")
-            gc = "gene" if "gene" in gdf.columns else gdf.columns[0]
-            al = _align(M, [str(x) for x in gdf[gc].to_list()], self.g2i[sp_n], len(self.genes[sp_n]))
-            self.phylo[sp_n] = (_unit(al).T, np.isfinite(al).sum(0) >= 5)
+            M, g_list = _load_phylo_matrix(self.d / "evo", rel, fn)
+            al = _align(M, g_list, self.g2i[sp_n], len(self.genes[sp_n]))
+            V = _unit(al).T
+            self.phylo[sp_n] = (V, (np.isfinite(al).sum(0) >= 5) & (np.linalg.norm(V, axis=1) > 1e-6))
 
     def _init_nonhuman(self) -> None:
         # Expression profiles for DAISY co-expression & fitness matrices for Wainberg GLS
@@ -422,7 +494,7 @@ class SymbolicBaselineSuite:
         for s in range(0, len(ua), 32768):
             sl = slice(s, s + 32768)
             obs_co[sl] = np.asarray(self.T_csr[ua[sl]].multiply(self.T_csr[ub[sl]]).sum(1)).ravel().astype(np.float32)
-        exp_co = self.tcga_gcnt[ua] * self.tcga_gcnt[ub] * self.tcga_exp_factor
+        exp_co = self.tcga_E_uniq[self.tcga_g_uid[ua], self.tcga_g_uid[ub]]
         return np.where(ok, (exp_co - obs_co) / np.sqrt(exp_co + 1.0), np.nan).astype(np.float32)
 
     def _human_daisy_u(self, ua: np.ndarray, ub: np.ndarray) -> np.ndarray:

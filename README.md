@@ -52,13 +52,13 @@ The tables below show the saved SLB v1.2 test results (`results/`). For validati
 | 12 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.572** | 0.622 | 0.538 | 0.500 | 0.627 | 4/4 | yes | 0.574 | 6.05x |
 | 13 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.571** | 0.557 | 0.493 | 0.515 | 0.719 | 4/4 | no | 0.590 | 4.96x |
 | 14 | `bio_prior` | control |  | **0.570** | 0.583 | 0.501 | 0.500 | 0.695 | 4/4 | no | 0.580 | 4.45x |
-| 15 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.565** | 0.541 | 0.505 | 0.500 | 0.714 | 4/4 | no | 0.575 | 3.41x |
+| 15 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.565** | 0.540 | 0.505 | 0.500 | 0.714 | 4/4 | no | 0.575 | 3.43x |
 | 16 | `marginal_ridge` | control |  | **0.560** | 0.528 | 0.492 | 0.517 | 0.701 | 4/4 | no | 0.681 | 6.15x |
 | 17 | `wainberg_gls` | Zero-Shot Symbolic (GLS Co-Essentiality) | 2021 | **0.532** | 0.571 | 0.531 | 0.500 | 0.527 | 4/4 | no | 0.558 | 3.61x |
 | 18 | `min_expr_pan` | control |  | **0.522** | 0.512 | 0.493 | 0.500 | 0.582 | 4/4 | no | 0.551 | 2.18x |
 | 19 | `single_fitness_only` | control |  | **0.515** | 0.507 | 0.511 | 0.537 | 0.506 | 4/4 | no | 0.639 | 3.40x |
-| 20 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.514** | 0.474 | 0.516 | 0.477 | 0.590 | 4/4 | no | 0.534 | 2.54x |
-| 21 | `fba_gpr` | Zero-Shot Metabolic Stoichiometry (FBA+GPR) | 2011 | **0.503** | 0.507 | 0.502 | 0.500 | 0.502 | 4/4 | no | 0.501 | 1.38x |
+| 20 | `fba_gpr` | Zero-Shot Metabolic Stoichiometry (FBA+GPR) | 2011 | **0.503** | 0.507 | 0.502 | 0.500 | 0.502 | 4/4 | no | 0.501 | 1.38x |
+| 21 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.498** | 0.476 | 0.515 | 0.473 | 0.527 | 4/4 | no | 0.529 | 2.27x |
 | 22 | `random` | control |  | **0.496** | 0.505 | 0.473 | 0.499 | 0.508 | 4/4 | no | 0.496 | 0.95x |
 
 ### Human Orthogroup-Disjoint Slice
@@ -73,7 +73,7 @@ The tables below show the saved SLB v1.2 test results (`results/`). For validati
 | 6 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.589** | 0.593 | 0.562 | 0.515 | 0.686 | 4/4 | yes | 0.688 | 7.13x |
 | 7 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.588** | 0.598 | 0.587 | 0.500 | 0.668 | 4/4 | yes | 0.593 | 3.44x |
 | 8 | `arc_virtual_cell` | Virtual Cell FM (Graph-Free) | 2025-26 | **0.588** | 0.589 | 0.594 | 0.518 | 0.650 | 4/4 | no | 0.671 | 4.72x |
-| 9 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.585** | 0.568 | 0.566 | 0.500 | 0.705 | 4/4 | no | 0.676 | 7.09x |
+| 9 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.584** | 0.567 | 0.565 | 0.500 | 0.705 | 4/4 | no | 0.677 | 7.12x |
 | 10 | `synleaf` | PoE-VAE + RGCN + Distillation | 2026 | **0.582** | 0.640 | 0.569 | 0.495 | 0.625 | 4/4 | yes | 0.693 | 7.19x |
 | 11 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.581** | 0.604 | 0.559 | 0.524 | 0.636 | 4/4 | yes | 0.683 | 6.98x |
 | 12 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.581** | 0.544 | 0.576 | 0.500 | 0.703 | 4/4 | no | 0.627 | 4.95x |
@@ -82,8 +82,8 @@ The tables below show the saved SLB v1.2 test results (`results/`). For validati
 | 15 | `musl` | Tri-Branch CNN+Stat+GNN | 2025 | **0.562** | 0.617 | 0.563 | 0.466 | 0.602 | 4/4 | no | 0.638 | 5.69x |
 | 16 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.557** | 0.517 | 0.506 | 0.515 | 0.691 | 4/4 | no | 0.605 | 6.53x |
 | 17 | `nsf4sl` | Positive-Only Contrastive (BYOL) | 2022 | **0.551** | 0.573 | 0.554 | 0.500 | 0.577 | 4/4 | yes | 0.551 | 5.02x |
-| 18 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.550** | 0.483 | 0.555 | 0.477 | 0.684 | 4/4 | no | 0.590 | 4.76x |
-| 19 | `bio_prior` | control |  | **0.548** | 0.546 | 0.506 | 0.500 | 0.638 | 4/4 | no | 0.607 | 4.11x |
+| 18 | `bio_prior` | control |  | **0.548** | 0.546 | 0.506 | 0.500 | 0.638 | 4/4 | no | 0.607 | 4.11x |
+| 19 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.547** | 0.474 | 0.553 | 0.473 | 0.686 | 4/4 | no | 0.591 | 5.01x |
 | 20 | `min_expr_pan` | control |  | **0.545** | 0.535 | 0.479 | 0.500 | 0.665 | 4/4 | no | 0.653 | 4.55x |
 | 21 | `single_fitness_only` | control |  | **0.529** | 0.511 | 0.538 | 0.537 | 0.529 | 4/4 | no | 0.612 | 2.94x |
 | 22 | `cellgemma_e4b_pert` | Frontier Virtual-Cell Text FM (Graph-Free) | 2026 | **0.526** | 0.547 | 0.526 | 0.534 | 0.499 | 4/4 | yes | 0.613 | 2.97x |
@@ -99,16 +99,16 @@ The tables below show the saved SLB v1.2 test results (`results/`). For validati
 | 1 | `cliff_sl` | Symbolic Physical Capacity (CMA-ES) | 2026 | **0.630** | 0.601 | 0.640 | 0.544 | 0.737 | 4/4 | no | 0.672 | 11.08x |
 | 2 | `principia` | Principia (Looped J-FFN) | 2026 | **0.623** | 0.638 | 0.615 | 0.504 | 0.735 | 4/4 | no | 0.715 | 10.03x |
 | 3 | `route_sl` | Zero-Shot Symbolic (RouteSL) | 2026 | **0.602** | 0.580 | 0.558 | 0.549 | 0.721 | 4/4 | no | 0.645 | 6.43x |
-| 4 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.585** | 0.568 | 0.566 | 0.500 | 0.705 | 4/4 | no | 0.676 | 7.09x |
-| 5 | `mit4sl` | Multi-Omics Triplet GNN | 2025 | **0.585** | 0.597 | 0.519 | 0.500 | 0.723 | 4/4 | no | 0.604 | 5.58x |
+| 4 | `mit4sl` | Multi-Omics Triplet GNN | 2025 | **0.585** | 0.597 | 0.519 | 0.500 | 0.723 | 4/4 | no | 0.604 | 5.58x |
+| 5 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.584** | 0.567 | 0.565 | 0.500 | 0.705 | 4/4 | no | 0.677 | 7.12x |
 | 6 | `elisl` | Early-Late Tree Ensemble | 2024 | **0.575** | 0.550 | 0.526 | 0.500 | 0.725 | 4/4 | no | 0.609 | 3.24x |
 | 7 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.573** | 0.560 | 0.544 | 0.500 | 0.686 | 4/4 | no | 0.594 | 3.99x |
 | 8 | `slxgo` | GO Semantic + BioText + Expr | 2026 | **0.561** | 0.591 | 0.555 | 0.500 | 0.597 | 4/4 | yes | 0.610 | 3.16x |
 | 9 | `synleaf` | PoE-VAE + RGCN + Distillation | 2026 | **0.554** | 0.517 | 0.525 | 0.500 | 0.675 | 4/4 | yes | 0.562 | 2.99x |
-| 10 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.550** | 0.483 | 0.555 | 0.477 | 0.684 | 4/4 | no | 0.590 | 4.76x |
-| 11 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.549** | 0.473 | 0.467 | 0.500 | 0.757 | 4/4 | no | 0.564 | 2.30x |
-| 12 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.549** | 0.531 | 0.484 | 0.500 | 0.680 | 4/4 | yes | 0.571 | 4.25x |
-| 13 | `bio_prior` | control |  | **0.548** | 0.546 | 0.506 | 0.500 | 0.638 | 4/4 | no | 0.607 | 4.11x |
+| 10 | `esm4sl_struct` | PLM + 3D Structure + Omics | 2025 | **0.549** | 0.473 | 0.467 | 0.500 | 0.757 | 4/4 | no | 0.564 | 2.30x |
+| 11 | `tahoe_pie` | Perturbation FM + Perceiver-IO | 2025-26 | **0.549** | 0.531 | 0.484 | 0.500 | 0.680 | 4/4 | yes | 0.571 | 4.25x |
+| 12 | `bio_prior` | control |  | **0.548** | 0.546 | 0.506 | 0.500 | 0.638 | 4/4 | no | 0.607 | 4.11x |
+| 13 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.547** | 0.474 | 0.553 | 0.473 | 0.686 | 4/4 | no | 0.591 | 5.01x |
 | 14 | `musl` | Tri-Branch CNN+Stat+GNN | 2025 | **0.546** | 0.543 | 0.516 | 0.500 | 0.627 | 4/4 | no | 0.581 | 2.40x |
 | 15 | `min_expr_pan` | control |  | **0.545** | 0.535 | 0.479 | 0.500 | 0.665 | 4/4 | no | 0.653 | 4.55x |
 | 16 | `llm_evo_frontier` | LLM + Genomic DNA FM (Graph-Free) | 2026 | **0.534** | 0.519 | 0.528 | 0.500 | 0.588 | 4/4 | yes | 0.536 | 2.29x |
@@ -137,8 +137,8 @@ The tables below show the saved SLB v1.2 test results (`results/`). For validati
 | 12 | `single_fitness_only` | control |  | **0.558** | 0.502 | 0.614 | n/a | n/a | 2/4 | no | 0.508 | 1.66x |
 | 13 | `mit4sl` | Multi-Omics Triplet GNN | 2025 | **0.555** | 0.594 | 0.517 | n/a | n/a | 2/4 | no | 0.561 | 1.08x |
 | 14 | `kr4sl` | Heterogeneous KG Reasoning | 2023 | **0.549** | 0.520 | 0.577 | n/a | n/a | 2/4 | no | 0.515 | 1.89x |
-| 15 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.539** | 0.533 | 0.545 | n/a | n/a | 2/4 | no | 0.572 | 1.93x |
-| 16 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.521** | 0.508 | 0.533 | n/a | n/a | 2/4 | no | 0.495 | 0.42x |
+| 15 | `daisy` | Zero-Shot Symbolic (DAISY) | 2014 | **0.536** | 0.526 | 0.545 | n/a | n/a | 2/4 | no | 0.572 | 1.93x |
+| 16 | `isle` | Zero-Shot Symbolic (ISLE) | 2018 | **0.520** | 0.498 | 0.543 | n/a | n/a | 2/4 | no | 0.498 | 0.42x |
 | 17 | `bio_prior` | control |  | **0.511** | 0.562 | 0.461 | n/a | n/a | 2/4 | no | 0.551 | 3.52x |
 | 18 | `random` | control |  | **0.507** | 0.521 | 0.493 | n/a | n/a | 2/4 | no | 0.513 | 1.48x |
 | 19 | `fba_gpr` | Zero-Shot Metabolic Stoichiometry (FBA+GPR) | 2011 | **0.503** | 0.502 | 0.503 | n/a | n/a | 2/4 | no | 0.502 | 1.72x |
