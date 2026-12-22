@@ -163,7 +163,7 @@ class CompiledSLBEvaluator:
                 cr, tr = _ct(fa[m_para], fb[m_para], ex[m_para], CALIPER_PARA_FIT_TOL, CALIPER_PARA_EXPR_TOL)
                 pi_r, ni_r = caliper_matched_pairs(y_para, cr, tr, group_id=fam[m_para], min_pos=1, min_neg=1, min_comp=1)
                 if len(pi_r) > 0:
-                    rec["para_cal"], rec["para_pos"] = (idx_r[pi_r], idx_r[ni_r]), len(np.unique(pi_r))
+                    rec["para_cal"] = (idx_r[pi_r], idx_r[ni_r])
                     para_ogs_by_sp.setdefault(str(sp), set()).update(fam[m_para][np.unique(pi_r)].tolist())
                     para_comps_by_sp[str(sp)] = para_comps_by_sp.get(str(sp), 0) + len(pi_r)
 
@@ -200,22 +200,29 @@ class CompiledSLBEvaluator:
                 sp_blk["path_q"] = (np.concatenate(q1l), np.concatenate(q2l), np.concatenate(n1l), np.concatenate(n2l), np.concatenate(qwl)) if q1l else None
                 sp_blk["path_c"] = (np.concatenate(cpl), np.concatenate(cnl), np.concatenate(cwl)) if cpl else None
 
-            for ax_name, cal_key, pos_key in (("pol", "pol_cal", "pol_pos"), ("para", "para_cal", "para_pos")):
-                by_src: dict[str, list[dict]] = {}
-                for r in s_list:
-                    if cal_key in r:
-                        by_src.setdefault(r["source"], []).append(r)
-                if by_src:
-                    sw = _study_weights([(src, float(np.log2(1.0 + max(r[pos_key] for r in rl)))) for src, rl in by_src.items()], cap_share=self.cap_share)
-                    pl_i, nl_i, wl_i = [], [], []
-                    for src, rl in by_src.items():
-                        w_scr = sw[src] / len(rl)
-                        for r in rl:
-                            ap, an = r[cal_key]
-                            pl_i.append(ap)
-                            nl_i.append(an)
-                            wl_i.append(np.full(len(ap), w_scr / len(ap), dtype=np.float64))
-                    sp_blk[ax_name] = (np.concatenate(pl_i), np.concatenate(nl_i), np.concatenate(wl_i))
+            by_src_pol: dict[str, list[dict]] = {}
+            for r in s_list:
+                if "pol_cal" in r:
+                    by_src_pol.setdefault(r["source"], []).append(r)
+            if by_src_pol:
+                sw = _study_weights([(src, float(np.log2(1.0 + max(r["pol_pos"] for r in rl)))) for src, rl in by_src_pol.items()], cap_share=self.cap_share)
+                pl_i, nl_i, wl_i = [], [], []
+                for src, rl in by_src_pol.items():
+                    w_scr = sw[src] / len(rl)
+                    for r in rl:
+                        ap, an = r["pol_cal"]
+                        pl_i.append(ap)
+                        nl_i.append(an)
+                        wl_i.append(np.full(len(ap), w_scr / len(ap), dtype=np.float64))
+                sp_blk["pol"] = (np.concatenate(pl_i), np.concatenate(nl_i), np.concatenate(wl_i))
+
+            para_rows = [r["para_cal"] for r in s_list if "para_cal" in r]
+            if para_rows:
+                total_para_comps = float(sum(len(ap) for ap, _ in para_rows))
+                pl_i = [ap for ap, _ in para_rows]
+                nl_i = [an for _, an in para_rows]
+                wl_i = [np.full(len(ap), 1.0 / total_para_comps, dtype=np.float64) for ap, _ in para_rows]
+                sp_blk["para"] = (np.concatenate(pl_i), np.concatenate(nl_i), np.concatenate(wl_i))
             self.sp_eval[sp] = sp_blk
 
         self.present_hl = [sp for sp in HEADLINE_SPECIES if sp in self.sp_eval] or sorted(self.sp_eval.keys())

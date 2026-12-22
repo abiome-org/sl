@@ -50,6 +50,8 @@ SCER_LO = np.array([*(0.50 * w for w in SCER_W0), 0.50], dtype=np.float64)
 SCER_HI = np.array([*(1.70 * w for w in SCER_W0), 3.50], dtype=np.float64)
 
 
+# Intentional batch-level transductive standardization (median/std computed over the query split).
+# Pair scores depend on the query batch composition and collapse to zero when fewer than 4 finite entries are present.
 def _z(x: np.ndarray, clip: float = 5.0) -> np.ndarray:
     f = np.isfinite(x)
     if int(f.sum()) < 4:

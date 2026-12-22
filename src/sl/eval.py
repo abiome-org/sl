@@ -270,8 +270,8 @@ def _eval_caliper_boot(
     distinct: bool = False,
     *,
     within_group: bool = False,
-) -> tuple[float, float, float]:
-    """Evaluate weighted caliper AUROC and active matched positive/negative weights.
+) -> tuple[float, float, float, float]:
+    """Evaluate weighted caliper AUROC and active matched positive/negative/comparison weights.
 
     When `within_group=True` (within-orthogroup Paralog), every comparison `(i, j)` lies inside
     one orthogroup `g`, so weighting by `mult[g]` (linear cluster bootstrap) avoids `mult[g]^4`
@@ -287,11 +287,11 @@ def _eval_caliper_boot(
     m_wn = m_all @ wn
     den = float(np.dot(wp, m_wn))
     if den <= 0.0:
-        return float("nan"), 0.0, 0.0
+        return float("nan"), 0.0, 0.0, 0.0
     num = float(np.dot(wp, w_win @ wn))
     alive_p = float(wp[m_wn > 0.0].sum())
     alive_n = float(wn[(m_all.T @ wp) > 0.0].sum())
-    return float(num / den), alive_p, alive_n
+    return float(num / den), alive_p, alive_n, den
 
 
 def spearman_rows(S: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -1090,7 +1090,8 @@ def evaluate_df(
     for sp, s_list in sorted(by_species.items()):
         sp_path = _aggregate_by_study(s_list, "pathway", pos_key="path_pos")
         sp_pol = _aggregate_by_study(s_list, "polarity", pos_key="pol_pos")
-        sp_para = _aggregate_by_study(s_list, "paralog", pos_key="para_pos")
+        # Weight paralog screens by matched comparison count so tiny screens do not get inflated share.
+        sp_para = _weighted_avg([(r["paralog"], float(r.get("para_comps", 0))) for r in s_list])
         sp_para_ogs = len(para_ogs_by_sp.get(sp, ()))
         sp_para_comps = para_comps_by_sp.get(sp, 0)
         if np.isfinite(sp_para) and sp_para_ogs >= MIN_PARA_SPECIES_OGS and sp_para_comps >= MIN_PARA_SPECIES_COMPS:
@@ -1209,7 +1210,7 @@ def evaluate_df(
                             b_path = float(np.dot(wq, qh) / wqs)
                             b_path_pos = wp_pos
                 elif bs["path_caliper"] is not None:
-                    auc_p, ap_w, an_w = _eval_caliper_boot(bs["path_caliper"], mult, distinct_groups)
+                    auc_p, ap_w, an_w, _ = _eval_caliper_boot(bs["path_caliper"], mult, distinct_groups)
                     if np.isfinite(auc_p) and ap_w > 0.0 and an_w > 0.0:
                         b_path = auc_p
                         b_path_pos = ap_w
@@ -1217,20 +1218,20 @@ def evaluate_df(
                 b_pol = float("nan")
                 b_pol_pos = 0.0
                 if bs["pol_caliper"] is not None:
-                    auc_l, al_p, al_n = _eval_caliper_boot(bs["pol_caliper"], mult, distinct_groups)
+                    auc_l, al_p, al_n, _ = _eval_caliper_boot(bs["pol_caliper"], mult, distinct_groups)
                     if np.isfinite(auc_l) and al_p > 0.0 and al_n > 0.0:
                         b_pol = auc_l
                         b_pol_pos = min(al_p, al_n)
 
                 b_para = float("nan")
-                b_para_pos = 0.0
+                b_para_comps = 0.0
                 if bs["para_caliper"] is not None:
-                    auc_r, ar_p, ar_n = _eval_caliper_boot(
+                    auc_r, ar_p, ar_n, ar_comps = _eval_caliper_boot(
                         bs["para_caliper"], mult, distinct_groups, within_group=True
                     )
-                    if np.isfinite(auc_r) and ar_p > 0.0 and ar_n > 0.0:
+                    if np.isfinite(auc_r) and ar_p > 0.0 and ar_n > 0.0 and ar_comps > 0.0:
                         b_para = auc_r
-                        b_para_pos = ar_p
+                        b_para_comps = ar_comps
 
                 sp_rows.setdefault(bs["species"], []).append({
                     "source": bs["source"],
@@ -1241,7 +1242,7 @@ def evaluate_df(
                     "polarity": b_pol,
                     "pol_pos": b_pol_pos,
                     "paralog": b_para,
-                    "para_pos": b_para_pos,
+                    "para_comps": b_para_comps,
                 })
 
             # Axis 3: Weighted context switching
@@ -1283,11 +1284,20 @@ def evaluate_df(
                     vals = [v for v in vals if np.isfinite(v)]
                     return float(np.mean(vals)) if vals else float("nan")
 
+                def _b_hl_para(sps: list[str] = hl_para_sps, sp_rows=sp_rows) -> float:
+                    vals = [
+                        _weighted_avg([(r["paralog"], r["para_comps"]) for r in sp_rows[sp]])
+                        for sp in sps
+                        if sp in sp_rows
+                    ]
+                    vals = [v for v in vals if np.isfinite(v)]
+                    return float(np.mean(vals)) if vals else float("nan")
+
                 values = (
                     _b_hl("pathway", "path_pos"),
                     _b_hl("polarity", "pol_pos"),
                     b_ctx,
-                    _b_hl("paralog", "para_pos", hl_para_sps) if hl_para_sps else float("nan"),
+                    _b_hl_para() if hl_para_sps else float("nan"),
                 )
                 for axis, value in zip(AXES, values):
                     axis_draws[axis][draw] = value
