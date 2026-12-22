@@ -3,10 +3,10 @@
 Models, evaluation benchmarks, and RL environments for mechanistic synthetic lethality (SL) prediction across unseen cross-species orthogroups and perturbation mechanisms.
 
 The repository includes the following components.
-- **Principia** ([src/principia/](src/principia/), [models/principia/](models/principia/)) — bidirectional looped encoder with Distributional `J-FFN`, relational equality-biased attention (`same_gene`, `same_background`), monomodal EMA-JEPA + `SIGReg` pretraining, `Cycle OE` + cumulative-link post-training, and Deep Optimal Stopping (DOS).
+- **Principia [WIP, NO RELEASED WEIGHTS]** ([src/principia/](src/principia/), [models/principia/](models/principia/)) — bidirectional looped encoder with Distributional `J-FFN`, relational equality-biased attention (`same_gene`, `same_background`), monomodal EMA-JEPA + `SIGReg` pretraining, `Cycle OE` + cumulative-link post-training, and Deep Optimal Stopping (DOS).
 - **Models & baselines** ([models/](models/)) — `RouteSL` (zero-parameter symbolic interaction propensity model with no SL or perturbation training), `CliffSL` (physical capacity-cliff model calibrated with CMA-ES on `train`, zero human SL labels on `xspecies`), `4` zero-shot symbolic baselines (`daisy`, `isle`, `wainberg_gls`, `fba_gpr`), `13` supervised literature reference implementations (`14` registered scored configurations; `cellgemma_e4b_zero_sl` is unregistered on v1.2 `test` due to partial coverage), plus `5` shortcut and prior controls.
 - **SLB** ([src/sl/](src/sl/)) — an orthogroup-disjoint, 3-class signed-epistasis (`gi_class ∈ {-1, 0, 1}`) benchmark with a single four-capability headline scalar (`SL-Score`) and four headline tracks (`main`, `human`, `xspecies`, `xmech`).
-- **RL environments** ([src/sl/env.py](src/sl/env.py)) — `LatentEpistasisEnv` for polarity-aware verifiable-reward ranking RL and `ActiveDiscoveryEnv` for budgeted sequential discovery.
+- **RL environments [TO BE REPLACED !]** ([src/sl/env.py](src/sl/env.py)) — `LatentEpistasisEnv` for polarity-aware verifiable-reward ranking RL and `ActiveDiscoveryEnv` for budgeted sequential discovery.
 
 ## Benchmark (SLB)
 
