@@ -14,3 +14,4 @@
 ## Workflow
 
 - Submit GPU training and evaluation jobs through `ur` (`ur submit -r gpu`) so runs stay detached and avoid slot collisions on the GPU.
+- Wait for a run with `ur wait <run>`. Do not poll with `pgrep -f <script>`: the pattern also matches the shell running the check, so it reports the job as running forever.
