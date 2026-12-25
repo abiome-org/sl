@@ -304,7 +304,11 @@ def run_standard_tracks(
     human_only: bool = False,
     uses_text_fm: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Fit each seed independently. Score the mean prediction per row, never the mean metric."""
+    """Fit each seed independently. Score the mean prediction per row, never the mean metric.
+
+    Arguments are parsed here, so callers should build feature stores inside `fit_predict_fn`
+    rather than before this call; otherwise `--help` and argument errors wait for the features.
+    """
     args = reference_args()
     results, records = {}, {}
     def _save_track(track: str, res: dict[str, Any]) -> None:

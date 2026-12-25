@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from functools import cache
 from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "16")
@@ -39,7 +40,7 @@ def fit_predict_elisl(
 
 
 def main() -> None:
-    store = ELISLStore()
+    store = cache(ELISLStore)
     run_standard_tracks(
         name="elisl",
         family="Early-Late Tree Ensemble",
@@ -53,7 +54,7 @@ def main() -> None:
             "fused via full-coverage orthogroup-grouped OOF stacking over paired SL classification and signed "
             "epistasis regression."
         ),
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_elisl(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_elisl(store(), tr, va, te, u, s, t),
         human_only=False,
         uses_text_fm=False,
     )

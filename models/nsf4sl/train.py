@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -220,7 +221,7 @@ def fit_predict_nsf4sl(
 
 
 def main() -> None:
-    store = NSF4SLStore()
+    store = cache(NSF4SLStore)
     run_standard_tracks(
         name="nsf4sl",
         family="Positive-Only Contrastive (BYOL)",
@@ -232,7 +233,7 @@ def main() -> None:
             "EMA target network, and hypersphere VICReg anti-collapse."
         ),
         uses_text_fm=True,
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_nsf4sl(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_nsf4sl(store(), tr, va, te, u, s, t),
     )
 
 

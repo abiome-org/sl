@@ -12,9 +12,7 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from scipy import sparse
-from scipy.spatial import cKDTree
-from scipy.stats import rankdata, spearmanr
+import scipy
 
 from sl.data import (
     HEADLINE_SPECIES,
@@ -58,9 +56,12 @@ RESULT_SPLITS = {
 }
 
 
+FINGERPRINT_COLUMNS = ("row_id", "species", "source", "context", "gene_a", "gene_b", "gi_class")
+
+
 def population_fingerprint(df: pl.DataFrame) -> str:
     """Stable SHA-256 fingerprint of an evaluation split's rows and resolved labels."""
-    cols = [c for c in ("row_id", "species", "source", "context", "gene_a", "gene_b", "gi_class") if c in df.columns]
+    cols = [c for c in FINGERPRINT_COLUMNS if c in df.columns]
     h = hashlib.sha256()
     h.update(f"slb:{SLB_VERSION}|n={len(df)}|cols={','.join(cols)}|".encode())
     row_hashes = df.select(cols).hash_rows(seed=0).to_numpy()
@@ -74,7 +75,9 @@ _SPLIT_FINGERPRINTS: dict[str, str] = {}
 def _expected_split_fingerprint(split_name: str) -> str | None:
     if split_name not in _SPLIT_FINGERPRINTS:
         try:
-            _SPLIT_FINGERPRINTS[split_name] = population_fingerprint(load_split(split_name))
+            # `mechanism` only selects the xmech population; the fingerprint ignores it.
+            population = load_split(split_name, columns=[*FINGERPRINT_COLUMNS, "mechanism"])
+            _SPLIT_FINGERPRINTS[split_name] = population_fingerprint(population)
         except FileNotFoundError:
             return None
     return _SPLIT_FINGERPRINTS[split_name]
@@ -99,7 +102,7 @@ def auroc_rows(y: np.ndarray, S: np.ndarray) -> np.ndarray:
         return np.full(S.shape[0], np.nan)
     # Average ranks are half-integers, so in float64 the rank sums (and hence U) are exact; scipy's
     # rankdata keeps float32 inputs in float32, which is why S is promoted first.
-    u = rankdata(S, axis=1)[:, pos_m].sum(axis=1) - pos * (pos + 1) / 2.0
+    u = scipy.stats.rankdata(S, axis=1)[:, pos_m].sum(axis=1) - pos * (pos + 1) / 2.0
     return u / (pos * neg)
 
 
@@ -210,7 +213,7 @@ def caliper_matched_pairs(
     for pl_g, nl_g in groups:
         if len(pl_g) == 0 or len(nl_g) == 0:
             continue
-        hits = cKDTree(Xs[pl_g]).query_ball_tree(cKDTree(Xs[nl_g]), r=1.0, p=np.inf)
+        hits = scipy.spatial.cKDTree(Xs[pl_g]).query_ball_tree(scipy.spatial.cKDTree(Xs[nl_g]), r=1.0, p=np.inf)
         for ai, bs in enumerate(hits):
             if bs:
                 pi_list.append(np.full(len(bs), vi[pl_g[ai]], dtype=np.int32))
@@ -243,7 +246,7 @@ def _prepare_caliper_boot_state(
     ni: np.ndarray,
     oa: np.ndarray,
     ob: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, sparse.csr_matrix, sparse.csr_matrix] | None:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, scipy.sparse.csr_matrix, scipy.sparse.csr_matrix] | None:
     """Build sparse comparison matrices for O(nnz) weighted orthogroup bootstrap AUROC."""
     if len(pi) == 0:
         return None
@@ -255,13 +258,13 @@ def _prepare_caliper_boot_state(
     tol = 1e-9 * np.maximum(1.0, np.abs(sp) + np.abs(sn))
     win = np.where(diff > tol, 1.0, np.where(np.abs(diff) <= tol, 0.5, 0.0))
     shape = (len(u_pos), len(u_neg))
-    w_win = sparse.csr_matrix((win, (inv_p, inv_n)), shape=shape)
-    m_all = sparse.csr_matrix((np.ones(len(pi), dtype=np.float64), (inv_p, inv_n)), shape=shape)
+    w_win = scipy.sparse.csr_matrix((win, (inv_p, inv_n)), shape=shape)
+    m_all = scipy.sparse.csr_matrix((np.ones(len(pi), dtype=np.float64), (inv_p, inv_n)), shape=shape)
     return oa[u_pos], ob[u_pos], oa[u_neg], ob[u_neg], w_win, m_all
 
 
 def _eval_caliper_boot(
-    state: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, sparse.csr_matrix, sparse.csr_matrix],
+    state: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, scipy.sparse.csr_matrix, scipy.sparse.csr_matrix],
     mult: np.ndarray,
     *,
     within_group: bool = False,
@@ -288,14 +291,14 @@ def _eval_caliper_boot(
     return auc, alive_p, alive_n, den
 
 
-def _group_pair_counts(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, sparse.csr_matrix]:
+def _group_pair_counts(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, scipy.sparse.csr_matrix]:
     """Row counts per orthogroup pair, so a draw's total row weight does not have to visit every row."""
     ua, ia = np.unique(a, return_inverse=True)
     ub, ib = np.unique(b, return_inverse=True)
-    return ua, ub, sparse.csr_matrix((np.ones(len(a)), (ia, ib)), shape=(len(ua), len(ub)))
+    return ua, ub, scipy.sparse.csr_matrix((np.ones(len(a)), (ia, ib)), shape=(len(ua), len(ub)))
 
 
-def _total_weight(pair_counts: tuple[np.ndarray, np.ndarray, sparse.csr_matrix], mult: np.ndarray) -> np.ndarray:
+def _total_weight(pair_counts: tuple[np.ndarray, np.ndarray, scipy.sparse.csr_matrix], mult: np.ndarray) -> np.ndarray:
     """Sum of `mult[a] * mult[b]` over the counted rows, per draw (row of `mult`)."""
     ua, ub, counts = pair_counts
     return (mult[:, ua] * (counts @ mult[:, ub].T).T).sum(axis=1)
@@ -338,8 +341,8 @@ def spearman_rows(S: np.ndarray, x: np.ndarray) -> np.ndarray:
     x = np.asarray(x, dtype=np.float64)
     if S.shape[1] < 2:
         return np.full(S.shape[0], np.nan)
-    rs = rankdata(S, axis=1)
-    rx = rankdata(x)
+    rs = scipy.stats.rankdata(S, axis=1)
+    rx = scipy.stats.rankdata(x)
     rs -= rs.mean(axis=1, keepdims=True)
     rx -= rx.mean()
     den = np.sqrt((rs * rs).sum(axis=1) * float((rx * rx).sum()))
@@ -404,13 +407,13 @@ def _partial_rank_corr(pred: np.ndarray, target: np.ndarray, covs: list[np.ndarr
     cols = [np.ones(n, dtype=np.float64)]
     for c in covs:
         if np.isfinite(c).all() and float(np.std(c)) > 1e-12:
-            cols.append(rankdata(c))
+            cols.append(scipy.stats.rankdata(c))
     # Require at least 2 residual degrees of freedom so partial correlation cannot collapse to +/-1.
     if n - len(cols) < 2:
         return float("nan")
     Z = np.column_stack(cols)
-    rp = rankdata(pred)
-    rt = rankdata(target)
+    rp = scipy.stats.rankdata(pred)
+    rt = scipy.stats.rankdata(target)
     rp_res = rp - Z @ np.linalg.lstsq(Z, rp, rcond=None)[0]
     rt_res = rt - Z @ np.linalg.lstsq(Z, rt, rcond=None)[0]
     np_r = float(np.linalg.norm(rp_res))
@@ -970,7 +973,7 @@ def evaluate_df(
             mf_auroc = _score_caliper_pairs(pb, mf_pi, mf_ni)
             auprc = fast_auprc(yb, pb)
             lift1 = lift_at_frac(yb, pb, 0.01)
-            rho = float(spearmanr(p, -ep).statistic) if float(np.std(p)) > 1e-12 else 0.0
+            rho = float(scipy.stats.spearmanr(p, -ep).statistic) if float(np.std(p)) > 1e-12 else 0.0
             if not np.isfinite(rho):
                 rho = 0.0
 

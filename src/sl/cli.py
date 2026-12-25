@@ -18,7 +18,6 @@ from sl.data import (
     load_families,
     load_split,
 )
-from sl.env import ActiveDiscoveryEnv, LatentEpistasisEnv
 from sl.eval import (
     HEADLINE_TRACKS,
     RESULT_SPLITS,
@@ -262,6 +261,8 @@ def main() -> None:
     elif args.cmd == "audit":
         _audit()
     elif args.cmd == "env-check":
+        from sl.env import ActiveDiscoveryEnv, LatentEpistasisEnv
+
         env = LatentEpistasisEnv(split="train", pool_size=64, seed=0)
         rng = np.random.default_rng(0)
         t0 = time.perf_counter()

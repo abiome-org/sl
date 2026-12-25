@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import math
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -240,7 +241,7 @@ def fit_predict_arc(
 
 
 def main() -> None:
-    store = ArcStore()
+    store = cache(ArcStore)
     run_standard_tracks(
         name="arc_virtual_cell",
         family="Virtual Cell FM (Graph-Free)",
@@ -253,7 +254,7 @@ def main() -> None:
             "zero-discard signed epistasis training. Caveat: pretrained virtual-cell foundation "
             "models may have data leakage against SLB human screens."
         ),
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_arc(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_arc(store(), tr, va, te, u, s, t),
         human_only=True,
         uses_text_fm=False,
     )

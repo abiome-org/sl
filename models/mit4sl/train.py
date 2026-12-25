@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -272,7 +273,7 @@ def fit_and_predict_mit4sl(
 
 
 def main() -> None:
-    store = MiT4SLStore()
+    store = cache(MiT4SLStore)
     run_standard_tracks(
         name="mit4sl",
         family="Multi-Omics Triplet GNN",
@@ -284,7 +285,7 @@ def main() -> None:
             "PPI subgraph encoder, and cell-line FiLM adaptation trained with zero-discard SignedPairEpochSampler using "
             "weighted SL BCE, signed epistasis Huber, cross-modal triplet InfoNCE, single-view auxiliary loss, and signed triplet margin loss."
         ),
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_and_predict_mit4sl(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_and_predict_mit4sl(store(), tr, va, te, u, s, t),
         uses_text_fm=False,
     )
 

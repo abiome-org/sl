@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -403,7 +404,7 @@ def fit_predict_cilantro(
 
 
 def main() -> None:
-    store = CilantroStore()
+    store = cache(CilantroStore)
     run_standard_tracks(
         name="cilantro_sl",
         family="Graph-Free Perturbation + Conformal",
@@ -413,7 +414,7 @@ def main() -> None:
             "Graph-free two-stage viability-aware FiLM KO pretraining and symmetric "
             "context-dependent SL/epistasis classifier with split-conformal calibration."
         ),
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_cilantro(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_cilantro(store(), tr, va, te, u, s, t),
         human_only=True,
         uses_text_fm=False,
     )

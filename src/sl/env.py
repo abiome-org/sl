@@ -14,10 +14,8 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from scipy.stats import spearmanr
 
 from sl.data import DATA_DIR, load_split
-from sl.eval import fast_auroc
 from sl.features import HumanCellContext, load_human_cell_context
 
 _HUMAN_CELL_CTX: HumanCellContext | None = None
@@ -43,6 +41,37 @@ def _ndcg_at_k(y: np.ndarray, s: np.ndarray, k: int = 10) -> float:
     ideal = np.sort(y)[::-1][:k].astype(np.float64)
     idcg = float((ideal * discounts).sum())
     return dcg / idcg if idcg > 0 else 0.0
+
+
+def _ranks(x: np.ndarray) -> np.ndarray:
+    """Tie-averaged ranks, all NaN if any value is.
+
+    Same values as scipy's `rankdata`, whose per-call overhead is many times the cost of ranking one episode.
+    """
+    order = np.argsort(x)
+    xs = x[order]
+    if np.isnan(xs[-1]):
+        return np.full(len(x), np.nan)
+    ranks = np.empty(len(x))
+    ranks[order] = (xs.searchsorted(xs, "left") + xs.searchsorted(xs, "right") + 1) / 2
+    return ranks
+
+
+def _auroc(pos: np.ndarray, ranks: np.ndarray) -> float:
+    """Mann-Whitney AUROC of the candidates in mask `pos` against the rest."""
+    p = int(pos.sum())
+    q = len(pos) - p
+    if p == 0 or q == 0:
+        return float("nan")
+    return float((ranks[pos].sum() - p * (p + 1) / 2) / (p * q))
+
+
+def _spearman(rx: np.ndarray, ry: np.ndarray) -> float:
+    """Spearman rho from two rank vectors; 0 where it is undefined (a constant or NaN side)."""
+    mid = (len(rx) + 1) / 2
+    dx, dy = rx - mid, ry - mid
+    den = float(np.sqrt((dx @ dx) * (dy @ dy)))
+    return float(dx @ dy) / den if den > 0 else 0.0
 
 
 @dataclass
@@ -122,29 +151,43 @@ class LatentEpistasisEnv:
             pl.col("gene_a").alias("cand"),
             "label", "score", *extra,
         )
-        both = pl.concat([a_view, b_view])
-
-        self._pools: list[Episode] = []
-        for (sp, src, ctx, q), grp in both.group_by(["species", "source", "context", "query"]):
-            y = grp["label"].to_numpy().astype(np.int8)
-            pos = int(y.sum())
-            neg = len(y) - pos
-            if pos >= min_pos and neg >= max(4, min_pos * 2):
-                gi = grp["gi_class"].to_numpy().astype(np.int8) if has_gi else y
-                self._pools.append(
-                    Episode(
-                        species=sp,
-                        source=src,
-                        context=ctx,
-                        query_gene=q,
-                        candidates=grp["cand"].to_numpy(),
-                        labels=y,
-                        epistasis=grp["score"].to_numpy().astype(np.float32),
-                        gi_class=gi,
-                    )
-                )
-        if not self._pools:
+        keys = ["species", "source", "context", "query"]
+        # Pool order decides which episode each seed draws, so it must not depend on hash partitioning.
+        groups = (
+            pl.concat([a_view, b_view])
+            .group_by(keys, maintain_order=True)
+            .agg("cand", "label", "score", *extra, pos=pl.col("label").sum(), n=pl.len())
+            .filter((pl.col("pos") >= min_pos) & (pl.col("n") - pl.col("pos") >= max(4, min_pos * 2)))
+        )
+        if groups.is_empty():
             raise ValueError(f"No valid RL episodes found for split={split}, species={species}")
+        ends = np.cumsum(groups["n"].to_numpy())[:-1]
+
+        def _split(col: str, dtype: type | None = None) -> list[np.ndarray]:
+            flat = groups[col].explode().to_numpy()
+            return np.split(flat if dtype is None else flat.astype(dtype), ends)
+
+        labels = _split("label", np.int8)
+        self._pools = [
+            Episode(
+                species=sp,
+                source=src,
+                context=ctx,
+                query_gene=q,
+                candidates=cand,
+                labels=y,
+                epistasis=epi,
+                gi_class=gi,
+            )
+            for (sp, src, ctx, q), cand, y, epi, gi in zip(
+                groups.select(keys).iter_rows(),
+                _split("cand"),
+                labels,
+                _split("score", np.float32),
+                _split("gi_class", np.int8) if has_gi else labels,
+                strict=True,
+            )
+        ]
         self._active: list[Episode] = []
         self._step_idx = 0
 
@@ -195,15 +238,14 @@ class LatentEpistasisEnv:
         aurocs, pols, ndcgs, rhos = [], [], [], []
         for i, ep in enumerate(self._active):
             s = np.asarray(pred_scores[i], dtype=np.float64)
-            auc = fast_auroc(ep.labels, s)
+            ranks = _ranks(s)
+            auc = _auroc(ep.labels == 1, ranks)
             ndcg = _ndcg_at_k(ep.labels, s, k=min(10, len(ep.labels)))
-            rho = float(spearmanr(s, -ep.epistasis).statistic)
-            if not np.isfinite(rho):
-                rho = 0.0
+            rho = _spearman(ranks, _ranks(-ep.epistasis))
             gi = ep.gi_class if ep.gi_class is not None else ep.labels
             m_pol = gi != 0
             if int((gi == 1).sum()) >= 1 and int((gi == -1).sum()) >= 1:
-                pol = fast_auroc((gi[m_pol] == 1).astype(np.int8), s[m_pol])
+                pol = _auroc(gi[m_pol] == 1, _ranks(s[m_pol]))
                 r = 0.35 * (2.0 * (auc - 0.5)) + 0.25 * (2.0 * (pol - 0.5)) + 0.25 * ndcg + 0.15 * max(-1.0, rho)
                 pols.append(pol)
             else:

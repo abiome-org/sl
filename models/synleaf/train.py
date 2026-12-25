@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import sys
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -595,7 +596,7 @@ def fit_and_predict_synleaf(
 
 
 def main() -> None:
-    store = SynLeaFStore()
+    store = cache(SynLeaFStore)
     run_standard_tracks(
         name="synleaf",
         family="PoE-VAE + RGCN + Distillation",
@@ -610,7 +611,7 @@ def main() -> None:
             "with zero-discard SignedPairEpochSampler."
         ),
         uses_text_fm=True,
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_and_predict_synleaf(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_and_predict_synleaf(store(), tr, va, te, u, s, t),
     )
 
 
