@@ -736,12 +736,12 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
     return counts
 
 
-def _target_validation(track: str) -> pl.DataFrame:
+def _target_validation(track: str, columns: list[str] | None = None) -> pl.DataFrame:
     """Mirror each OOD evaluation population using validation orthogroups only."""
     if track == "xspecies":
-        return load_split("val", species="human")
+        return load_split("val", species="human", columns=columns)
     if track == "xmech":
-        return load_split("val").filter(pl.col("mechanism").is_in(KD_MECHANISMS))
+        return load_split("val", columns=columns).filter(pl.col("mechanism").is_in(KD_MECHANISMS))
     raise ValueError(f"Unknown target validation population {track}")
 
 
@@ -791,17 +791,20 @@ def orthogroup_kfold_splits(
     return splits
 
 
-def load_split(split: str, species: str | None = None) -> pl.DataFrame:
-    """Load a benchmark split. `<track>_target_val` selects its held-out domain within validation."""
+def load_split(split: str, species: str | None = None, columns: list[str] | None = None) -> pl.DataFrame:
+    """Load a benchmark split. `<track>_target_val` selects its held-out domain within validation.
+
+    `columns` reads a subset; it must include any column that the split or `species` filters on.
+    """
     if split in ("human_val", "human_test"):
-        df = load_split(split.removeprefix("human_"), species="human")
+        df = load_split(split.removeprefix("human_"), species="human", columns=columns)
     elif split.endswith("_target_val"):
-        df = _target_validation(split.removesuffix("_target_val"))
+        df = _target_validation(split.removesuffix("_target_val"), columns)
     else:
         path = SLB_DIR / f"pairs_{split}.parquet"
         if not path.exists():
             raise FileNotFoundError(f"{path} not found; run `slb build` first.")
-        df = pl.read_parquet(path)
+        df = pl.read_parquet(path, columns=columns)
     if species is not None:
         df = df.filter(pl.col("species") == species)
     return df
