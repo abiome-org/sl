@@ -77,21 +77,9 @@ EMBEDDING_REGISTRY: dict[str, tuple[str, str]] = {
 
 
 def _to_matrix(df: pl.DataFrame, col: str) -> tuple[list[str], np.ndarray]:
-    genes = df["gene_id"].to_list()
-    raw = df[col].to_list()
-    dim = 0
-    for v in raw:
-        if v is not None and len(v) > 0:
-            dim = len(v)
-            break
-    mat = np.zeros((len(genes), dim), dtype=np.float32)
-    for i, v in enumerate(raw):
-        if v is not None and len(v) == dim:
-            mat[i] = np.asarray(v, dtype=np.float32)
-    mat = np.nan_to_num(mat, nan=0.0, posinf=0.0, neginf=0.0)
-    norms = np.linalg.norm(mat, axis=1, keepdims=True)
-    mat = np.divide(mat, np.maximum(norms, 1e-8))
-    return genes, mat
+    mat = np.nan_to_num(np.asarray(df[col].to_numpy(), dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    mat /= np.maximum(np.linalg.norm(mat, axis=1, keepdims=True), 1e-8)
+    return df["gene_id"].to_list(), mat
 
 
 def load_gene_embeddings(
