@@ -122,29 +122,43 @@ class LatentEpistasisEnv:
             pl.col("gene_a").alias("cand"),
             "label", "score", *extra,
         )
-        both = pl.concat([a_view, b_view])
-
-        self._pools: list[Episode] = []
-        for (sp, src, ctx, q), grp in both.group_by(["species", "source", "context", "query"]):
-            y = grp["label"].to_numpy().astype(np.int8)
-            pos = int(y.sum())
-            neg = len(y) - pos
-            if pos >= min_pos and neg >= max(4, min_pos * 2):
-                gi = grp["gi_class"].to_numpy().astype(np.int8) if has_gi else y
-                self._pools.append(
-                    Episode(
-                        species=sp,
-                        source=src,
-                        context=ctx,
-                        query_gene=q,
-                        candidates=grp["cand"].to_numpy(),
-                        labels=y,
-                        epistasis=grp["score"].to_numpy().astype(np.float32),
-                        gi_class=gi,
-                    )
-                )
-        if not self._pools:
+        keys = ["species", "source", "context", "query"]
+        # Pool order decides which episode each seed draws, so it must not depend on hash partitioning.
+        groups = (
+            pl.concat([a_view, b_view])
+            .group_by(keys, maintain_order=True)
+            .agg("cand", "label", "score", *extra, pos=pl.col("label").sum(), n=pl.len())
+            .filter((pl.col("pos") >= min_pos) & (pl.col("n") - pl.col("pos") >= max(4, min_pos * 2)))
+        )
+        if groups.is_empty():
             raise ValueError(f"No valid RL episodes found for split={split}, species={species}")
+        ends = np.cumsum(groups["n"].to_numpy())[:-1]
+
+        def _split(col: str, dtype: type | None = None) -> list[np.ndarray]:
+            flat = groups[col].explode().to_numpy()
+            return np.split(flat if dtype is None else flat.astype(dtype), ends)
+
+        labels = _split("label", np.int8)
+        self._pools = [
+            Episode(
+                species=sp,
+                source=src,
+                context=ctx,
+                query_gene=q,
+                candidates=cand,
+                labels=y,
+                epistasis=epi,
+                gi_class=gi,
+            )
+            for (sp, src, ctx, q), cand, y, epi, gi in zip(
+                groups.select(keys).iter_rows(),
+                _split("cand"),
+                labels,
+                _split("score", np.float32),
+                _split("gi_class", np.int8) if has_gi else labels,
+                strict=True,
+            )
+        ]
         self._active: list[Episode] = []
         self._step_idx = 0
 
