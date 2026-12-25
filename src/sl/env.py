@@ -14,10 +14,8 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from scipy.stats import spearmanr
 
 from sl.data import DATA_DIR, load_split
-from sl.eval import fast_auroc
 from sl.features import HumanCellContext, load_human_cell_context
 
 _HUMAN_CELL_CTX: HumanCellContext | None = None
@@ -43,6 +41,37 @@ def _ndcg_at_k(y: np.ndarray, s: np.ndarray, k: int = 10) -> float:
     ideal = np.sort(y)[::-1][:k].astype(np.float64)
     idcg = float((ideal * discounts).sum())
     return dcg / idcg if idcg > 0 else 0.0
+
+
+def _ranks(x: np.ndarray) -> np.ndarray:
+    """Tie-averaged ranks, all NaN if any value is.
+
+    Same values as scipy's `rankdata`, whose per-call overhead is many times the cost of ranking one episode.
+    """
+    order = np.argsort(x)
+    xs = x[order]
+    if np.isnan(xs[-1]):
+        return np.full(len(x), np.nan)
+    ranks = np.empty(len(x))
+    ranks[order] = (xs.searchsorted(xs, "left") + xs.searchsorted(xs, "right") + 1) / 2
+    return ranks
+
+
+def _auroc(pos: np.ndarray, ranks: np.ndarray) -> float:
+    """Mann-Whitney AUROC of the candidates in mask `pos` against the rest."""
+    p = int(pos.sum())
+    q = len(pos) - p
+    if p == 0 or q == 0:
+        return float("nan")
+    return float((ranks[pos].sum() - p * (p + 1) / 2) / (p * q))
+
+
+def _spearman(rx: np.ndarray, ry: np.ndarray) -> float:
+    """Spearman rho from two rank vectors; 0 where it is undefined (a constant or NaN side)."""
+    mid = (len(rx) + 1) / 2
+    dx, dy = rx - mid, ry - mid
+    den = float(np.sqrt((dx @ dx) * (dy @ dy)))
+    return float(dx @ dy) / den if den > 0 else 0.0
 
 
 @dataclass
@@ -195,15 +224,14 @@ class LatentEpistasisEnv:
         aurocs, pols, ndcgs, rhos = [], [], [], []
         for i, ep in enumerate(self._active):
             s = np.asarray(pred_scores[i], dtype=np.float64)
-            auc = fast_auroc(ep.labels, s)
+            ranks = _ranks(s)
+            auc = _auroc(ep.labels == 1, ranks)
             ndcg = _ndcg_at_k(ep.labels, s, k=min(10, len(ep.labels)))
-            rho = float(spearmanr(s, -ep.epistasis).statistic)
-            if not np.isfinite(rho):
-                rho = 0.0
+            rho = _spearman(ranks, _ranks(-ep.epistasis))
             gi = ep.gi_class if ep.gi_class is not None else ep.labels
             m_pol = gi != 0
             if int((gi == 1).sum()) >= 1 and int((gi == -1).sum()) >= 1:
-                pol = fast_auroc((gi[m_pol] == 1).astype(np.int8), s[m_pol])
+                pol = _auroc(gi[m_pol] == 1, _ranks(s[m_pol]))
                 r = 0.35 * (2.0 * (auc - 0.5)) + 0.25 * (2.0 * (pol - 0.5)) + 0.25 * ndcg + 0.15 * max(-1.0, rho)
                 pols.append(pol)
             else:
