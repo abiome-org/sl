@@ -38,6 +38,8 @@ QUAD_FIT_BALANCE_TOL = 0.10
 CTX_EXPR_TOL = 0.75
 CTX_FIT_TOL = 0.20
 CAP_STUDY_SHARE = 0.35
+# Orthogroup draws weighted together; caps bootstrap memory whatever the number of draws.
+BOOT_BATCH = 64
 AXES = ("pathway", "polarity", "context", "paralog")
 HEADLINE_TRACKS = ("main", "human", "xspecies", "xmech")
 RESULT_SPLITS = {
@@ -130,13 +132,14 @@ def _weighted_auroc_presorted(is_pos: np.ndarray, starts: np.ndarray, w_ord: np.
     w_neg = float(wn.sum())
     if w_pos <= 0.0 or w_neg <= 0.0:
         return float("nan")
+    # Not np.dot: on vectors this long OpenBLAS wakes every core for each call, which is far slower.
     if len(starts) == len(w_ord):
         cum_neg_before = np.cumsum(wn) - wn
-        return float(np.dot(wp, cum_neg_before) / (w_pos * w_neg))
+        return float((wp * cum_neg_before).sum() / (w_pos * w_neg))
     gp = np.add.reduceat(wp, starts)
     gn = np.add.reduceat(wn, starts)
     cum_neg_before = np.cumsum(gn) - gn
-    return float(np.dot(gp, cum_neg_before + 0.5 * gn) / (w_pos * w_neg))
+    return float((gp * (cum_neg_before + 0.5 * gn)).sum() / (w_pos * w_neg))
 
 
 def weighted_auroc(y: np.ndarray, s: np.ndarray, w: np.ndarray) -> float:
@@ -147,13 +150,6 @@ def weighted_auroc(y: np.ndarray, s: np.ndarray, w: np.ndarray) -> float:
         return float("nan")
     order, is_pos, starts = _presort_auroc_state(np.asarray(y)[m], np.asarray(s, dtype=np.float64)[m])
     return _weighted_auroc_presorted(is_pos, starts, w_arr[m][order])
-
-
-def _group_weights(mult: np.ndarray, a: np.ndarray, b: np.ndarray, *, distinct: bool) -> np.ndarray:
-    # The benchmark weights each endpoint. For the distinct-cluster
-    # sensitivity analysis, a paralog pair in one group is sampled once.
-    weights = mult[a] * (np.where(a == b, 1, mult[b]) if distinct else mult[b])
-    return weights.astype(np.float64)
 
 
 def caliper_matched_pairs(
@@ -267,11 +263,10 @@ def _prepare_caliper_boot_state(
 def _eval_caliper_boot(
     state: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, sparse.csr_matrix, sparse.csr_matrix],
     mult: np.ndarray,
-    distinct: bool = False,
     *,
     within_group: bool = False,
-) -> tuple[float, float, float, float]:
-    """Evaluate weighted caliper AUROC and active matched positive/negative/comparison weights.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Weighted caliper AUROC and active matched positive/negative/comparison weights per draw (row of `mult`).
 
     When `within_group=True` (within-orthogroup Paralog), every comparison `(i, j)` lies inside
     one orthogroup `g`, so weighting by `mult[g]` (linear cluster bootstrap) avoids `mult[g]^4`
@@ -279,19 +274,62 @@ def _eval_caliper_boot(
     """
     poa, pob, noa, nob, w_win, m_all = state
     if within_group:
-        wp = mult[poa].astype(np.float64)
-        wn = (mult[noa] > 0).astype(np.float64)
+        wp = mult[:, poa]
+        wn = (mult[:, noa] > 0.0).astype(np.float64)
     else:
-        wp = _group_weights(mult, poa, pob, distinct=distinct)
-        wn = _group_weights(mult, noa, nob, distinct=distinct)
-    m_wn = m_all @ wn
-    den = float(np.dot(wp, m_wn))
-    if den <= 0.0:
-        return float("nan"), 0.0, 0.0, 0.0
-    num = float(np.dot(wp, w_win @ wn))
-    alive_p = float(wp[m_wn > 0.0].sum())
-    alive_n = float(wn[(m_all.T @ wp) > 0.0].sum())
-    return float(num / den), alive_p, alive_n, den
+        wp = mult[:, poa] * mult[:, pob]
+        wn = mult[:, noa] * mult[:, nob]
+    m_wn = (m_all @ wn.T).T
+    den = (wp * m_wn).sum(axis=1)
+    num = (wp * (w_win @ wn.T).T).sum(axis=1)
+    alive_p = (wp * (m_wn > 0.0)).sum(axis=1)
+    alive_n = (wn * ((m_all.T @ wp.T).T > 0.0)).sum(axis=1)
+    auc = np.divide(num, den, out=np.full(len(den), np.nan), where=den > 0.0)
+    return auc, alive_p, alive_n, den
+
+
+def _group_pair_counts(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, sparse.csr_matrix]:
+    """Row counts per orthogroup pair, so a draw's total row weight does not have to visit every row."""
+    ua, ia = np.unique(a, return_inverse=True)
+    ub, ib = np.unique(b, return_inverse=True)
+    return ua, ub, sparse.csr_matrix((np.ones(len(a)), (ia, ib)), shape=(len(ua), len(ub)))
+
+
+def _total_weight(pair_counts: tuple[np.ndarray, np.ndarray, sparse.csr_matrix], mult: np.ndarray) -> np.ndarray:
+    """Sum of `mult[a] * mult[b]` over the counted rows, per draw (row of `mult`)."""
+    ua, ub, counts = pair_counts
+    return (mult[:, ua] * (counts @ mult[:, ub].T).T).sum(axis=1)
+
+
+def _boot_screen(bs: dict[str, Any], mult: np.ndarray, *, auroc: bool) -> dict[str, list[float]]:
+    """One screen's metrics, and the weights that aggregate them, per orthogroup draw (row of `mult`).
+
+    Draw weights are whole numbers and comparison outcomes are 0, 0.5 or 1, so these sums are exact in
+    float64 and cannot depend on how draws are batched.
+    """
+    unscored = np.full(len(mult), np.nan)
+    draws = dict.fromkeys(
+        ("auroc", "pathway", "path_pos", "polarity", "pol_pos", "paralog", "para_comps"), unscored
+    )
+    draws["pos"], draws["neg"] = (_total_weight(c, mult) for c in bs["bin_counts"])
+    if bs["path_quads"] is not None:
+        draws["path_pos"], path_neg = (_total_weight(c, mult) for c in bs["path_counts"])
+        qh, qa, qb, qc, qd = bs["path_quads"]
+        wq = mult[:, qa] * mult[:, qb] * mult[:, qc] * mult[:, qd]
+        wqs = wq.sum(axis=1)
+        supported = (draws["path_pos"] >= MIN_POS) & (path_neg >= MIN_NEG) & (wqs > 0.0)
+        draws["pathway"] = np.divide((wq * qh).sum(axis=1), wqs, out=unscored.copy(), where=supported)
+    elif bs["path_caliper"] is not None:
+        draws["pathway"], draws["path_pos"], _, _ = _eval_caliper_boot(bs["path_caliper"], mult)
+    if bs["pol_caliper"] is not None:
+        draws["polarity"], pol_sl, pol_buf, _ = _eval_caliper_boot(bs["pol_caliper"], mult)
+        draws["pol_pos"] = np.minimum(pol_sl, pol_buf)
+    if bs["para_caliper"] is not None:
+        draws["paralog"], _, _, draws["para_comps"] = _eval_caliper_boot(bs["para_caliper"], mult, within_group=True)
+    if auroc:
+        oa, ob, is_pos, starts = bs["bin_state"]
+        draws["auroc"] = np.array([_weighted_auroc_presorted(is_pos, starts, m[oa] * m[ob]) for m in mult])
+    return {k: v.tolist() for k, v in draws.items()}
 
 
 def spearman_rows(S: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -695,14 +733,13 @@ def _eval_context_switching(
         .join(multi_src, on=["species", "source"], how="semi", maintain_order="left")
     )
     keys = ["species", "source", "gene_a", "gene_b"]
-    pair_cnt = base.group_by(keys).agg(
-        pl.col("context").n_unique().alias("n_ctx")
+    # Paired draws must sum weights in the same order for both prediction sets.
+    pairs = base.group_by(keys, maintain_order=True).agg(
+        "idx", pl.col("context").n_unique().alias("n_ctx")
     ).filter(pl.col("n_ctx") >= 4)
-    if pair_cnt.height == 0:
+    if pairs.height == 0:
         return empty
 
-    # Paired draws must sum weights in the same order for both prediction sets.
-    sub = base.join(pair_cnt, on=keys, how="semi", maintain_order="left")
     study_mats = _study_pred_matrices(base, pred_arr)
 
     track_og = oa_i is not None and ob_i is not None
@@ -713,8 +750,8 @@ def _eval_context_switching(
     diag: dict[str, list[tuple[float, float]]] = {"auc_para": [], "auc_nonpara": [], "rho_para": [], "rho_nonpara": []}
     n_sw = 0
     n_sw_para = 0
-    for (sp, src, ga, gb), grp in sub.group_by(keys, maintain_order=True):
-        idx = grp["idx"].to_numpy()
+    for sp, src, pair_idx in zip(pairs["species"], pairs["source"], pairs["idx"]):
+        idx = pair_idx.to_numpy()
         if sp == "human":
             m_ex = np.isfinite(ex_all[idx]) & (ex_all[idx] >= HUMAN_EXPR_MIN_THRESHOLD)
             idx = idx[m_ex]
@@ -853,11 +890,13 @@ def evaluate_df(
     bootstrap_groups: np.ndarray | None = None,
     return_bootstrap: bool = False,
     distinct_groups: bool = False,
+    axes_only: bool = False,
 ) -> dict[str, Any]:
     """Evaluate predictions with the four-axis nuisance-conditioned scorer and orthogroup bootstrap.
 
     A shared sorted group universe and seed pair draws across models. Returned bootstrap samples
-    keep missing replicates as NaN so paired differences retain their draw alignment.
+    keep missing replicates as NaN so paired differences retain their draw alignment. `axes_only=True`
+    skips what does not enter the SL-Score: per-screen diagnostics are NaN and raw AUROC has no interval.
     """
     pred_arr = aligned_predictions(df, preds)
 
@@ -878,13 +917,14 @@ def evaluate_df(
     ob_i_all: np.ndarray | None = None
     n_uniq_ogs = 0
     if boot > 0 and og_col is not None and og_col_b is not None:
-        oga = df[og_col].to_numpy()
-        ogb = df[og_col_b].to_numpy()
-        uniq_ogs = np.unique(np.concatenate([oga, ogb]) if bootstrap_groups is None else bootstrap_groups)
-        n_uniq_ogs = len(uniq_ogs)
-        og_to_i = {f: i for i, f in enumerate(uniq_ogs)}
-        oa_i_all = np.array([og_to_i[f] for f in oga], dtype=np.int32)
-        ob_i_all = np.array([og_to_i[f] for f in ogb], dtype=np.int32)
+        groups = pl.concat([df[og_col], df[og_col_b]]) if bootstrap_groups is None else pl.Series(bootstrap_groups)
+        universe = pl.Enum(groups.unique().sort())
+        n_uniq_ogs = len(universe.categories)
+        oa_i_all, ob_i_all = (df[c].cast(universe).to_physical().to_numpy() for c in (og_col, og_col_b))
+        if distinct_groups:
+            # The benchmark weights each endpoint. For the distinct-cluster sensitivity analysis, a group
+            # already in the comparison is replaced by index n_uniq_ogs, whose multiplicity is always 1.
+            ob_i_all = np.where(ob_i_all == oa_i_all, n_uniq_ogs, ob_i_all)
 
     df_idx = df.select(["species", "source", "context"]).with_row_index("idx")
     screens: dict[str, dict[str, Any]] = {}
@@ -916,20 +956,23 @@ def evaluate_df(
         if pos_b < MIN_POS or neg_b < MIN_NEG:
             continue
 
-        raw_auroc = fast_auroc(yb, pb)
-        mf_pi, mf_ni = caliper_matched_pairs(
-            yb,
-            [np.minimum(fab, fbb), np.maximum(fab, fbb)],
-            (CALIPER_FIT_TOL, CALIPER_FIT_TOL),
-            max_pos=1000,
-            max_neg=3000,
-        )
-        mf_auroc = _score_caliper_pairs(pb, mf_pi, mf_ni)
-        auprc = fast_auprc(yb, pb)
-        lift1 = lift_at_frac(yb, pb, 0.01)
-        rho = float(spearmanr(p, -ep).statistic) if float(np.std(p)) > 1e-12 else 0.0
-        if not np.isfinite(rho):
-            rho = 0.0
+        raw_auroc = mf_auroc = auprc = lift1 = rho = a_auc = float("nan")
+        n_anch = 0
+        if not axes_only:
+            raw_auroc = fast_auroc(yb, pb)
+            mf_pi, mf_ni = caliper_matched_pairs(
+                yb,
+                [np.minimum(fab, fbb), np.maximum(fab, fbb)],
+                (CALIPER_FIT_TOL, CALIPER_FIT_TOL),
+                max_pos=1000,
+                max_neg=3000,
+            )
+            mf_auroc = _score_caliper_pairs(pb, mf_pi, mf_ni)
+            auprc = fast_auprc(yb, pb)
+            lift1 = lift_at_frac(yb, pb, 0.01)
+            rho = float(spearmanr(p, -ep).statistic) if float(np.std(p)) > 1e-12 else 0.0
+            if not np.isfinite(rho):
+                rho = 0.0
 
         # Expressed-both mask for human screens (strict whenever cell-line expression is mapped)
         has_expr = sp == "human" and float(np.isfinite(ex).mean()) > 0.5
@@ -960,7 +1003,6 @@ def evaluate_df(
         path_neg = len(y_path) - path_pos
         path_quads = None
         path_caliper = None
-        path_meta = None
         if path_pos >= MIN_POS and path_neg >= MIN_NEG:
             q_acc, n_quads, quads = _extract_four_cycle_quads(
                 ga[m_path],
@@ -973,12 +1015,18 @@ def evaluate_df(
                 ob=ob[m_path] if ob is not None else None,
                 seed=0,
             )
-            a_auc, n_anch = _within_anchor_auroc(ga[m_path], gb[m_path], y_path, p[m_path])
+            if not axes_only:
+                a_auc, n_anch = _within_anchor_auroc(ga[m_path], gb[m_path], y_path, p[m_path])
             if np.isfinite(q_acc) and n_quads >= 30:
                 pathway = q_acc
                 path_quads = quads
-                if oa is not None and ob is not None:
-                    path_meta = (oa[m_path], ob[m_path], y_path == 1)
+                if quads is not None and distinct_groups:
+                    qh, qa, qb, qc, qd = quads
+                    path_quads = (
+                        qh, qa, qb,
+                        np.where((qc == qa) | (qc == qb), n_uniq_ogs, qc),
+                        np.where((qd == qa) | (qd == qb), n_uniq_ogs, qd),
+                    )
             else:
                 covs_p, tols_p = _covs_tols(
                     fa[m_path], fb[m_path], ex[m_path], fit_tol=CALIPER_FIT_TOL, expr_tol=CALIPER_EXPR_TOL
@@ -990,8 +1038,8 @@ def evaluate_df(
                     if oa is not None and ob is not None:
                         path_caliper = _prepare_caliper_boot_state(p[m_path], pi_p, ni_p, oa[m_path], ob[m_path])
         else:
-            q_acc = a_auc = pathway = float("nan")
-            n_quads = n_anch = 0
+            q_acc = pathway = float("nan")
+            n_quads = 0
 
         # Axis 2: Epistatic Polarity (SL gi_class==1 vs Positive Buffering gi_class==-1, caliper-matched)
         m_pol = ((gi == 1) | (gi == -1)) & ex_ok
@@ -1072,8 +1120,9 @@ def evaluate_df(
                 "species": sp,
                 "source": src,
                 "bin_state": (oa[m_bin][order_b], ob[m_bin][order_b], is_pos_b, starts_b),
+                "bin_counts": [_group_pair_counts(oa[m], ob[m]) for m in (gi == 1, gi == 0)],
                 "path_quads": path_quads,
-                "path_meta": path_meta,
+                "path_counts": [_group_pair_counts(oa[m], ob[m]) for m in (m_path & (gi == 1), m_path & (gi == 0))],
                 "path_caliper": path_caliper,
                 "pol_caliper": pol_caliper,
                 "para_caliper": para_caliper,
@@ -1177,78 +1226,27 @@ def evaluate_df(
         paired_sl_scores = np.full(boot, np.nan)
 
         for draw in range(boot):
-            keep = rng.integers(0, n_uniq_ogs, size=n_uniq_ogs)
-            mult = np.bincount(keep, minlength=n_uniq_ogs)
+            at = draw % BOOT_BATCH
+            if at == 0:
+                # The extra last column is the always-once group of `distinct_groups`.
+                mults = np.ones((min(BOOT_BATCH, boot - draw), n_uniq_ogs + 1))
+                for m in mults:
+                    keep = rng.integers(0, n_uniq_ogs, size=n_uniq_ogs)
+                    m[:-1] = np.bincount(keep, minlength=n_uniq_ogs)
+                screen_draws = [_boot_screen(bs, mults, auroc=not axes_only) for bs in hl_boot_screens]
+            mult = mults[at]
 
             sp_rows: dict[str, list[dict[str, Any]]] = {}
-            for bs in hl_boot_screens:
-                oa_b, ob_b, is_pos_b, starts_b = bs["bin_state"]
-                w_b = _group_weights(mult, oa_b, ob_b, distinct=distinct_groups)
-                w_pos = float(w_b[is_pos_b].sum())
-                w_neg = float(w_b.sum()) - w_pos
-                if w_pos < MIN_POS or w_neg < MIN_NEG:
+            for bs, draws in zip(hl_boot_screens, screen_draws):
+                if draws["pos"][at] < MIN_POS or draws["neg"][at] < MIN_NEG:
                     continue
-                b_auroc = _weighted_auroc_presorted(is_pos_b, starts_b, w_b)
-
-                b_path = float("nan")
-                b_path_pos = 0.0
-                if bs["path_quads"] is not None and bs["path_meta"] is not None:
-                    oa_p, ob_p, ip_p = bs["path_meta"]
-                    w_p = _group_weights(mult, oa_p, ob_p, distinct=distinct_groups)
-                    wp_pos = float(w_p[ip_p].sum())
-                    wp_neg = float(w_p.sum()) - wp_pos
-                    if wp_pos >= MIN_POS and wp_neg >= MIN_NEG:
-                        qh, qa, qb, qc, qd = bs["path_quads"]
-                        if distinct_groups:
-                            wq = _group_weights(mult, qa, qb, distinct=True)
-                            wq *= np.where((qc == qa) | (qc == qb), 1, mult[qc])
-                            wq *= np.where((qd == qa) | (qd == qb) | (qd == qc), 1, mult[qd])
-                        else:
-                            wq = (mult[qa] * mult[qb] * mult[qc] * mult[qd]).astype(np.float64)
-                        wqs = float(wq.sum())
-                        if wqs > 0.0:
-                            b_path = float(np.dot(wq, qh) / wqs)
-                            b_path_pos = wp_pos
-                elif bs["path_caliper"] is not None:
-                    auc_p, ap_w, an_w, _ = _eval_caliper_boot(bs["path_caliper"], mult, distinct_groups)
-                    if np.isfinite(auc_p) and ap_w > 0.0 and an_w > 0.0:
-                        b_path = auc_p
-                        b_path_pos = ap_w
-
-                b_pol = float("nan")
-                b_pol_pos = 0.0
-                if bs["pol_caliper"] is not None:
-                    auc_l, al_p, al_n, _ = _eval_caliper_boot(bs["pol_caliper"], mult, distinct_groups)
-                    if np.isfinite(auc_l) and al_p > 0.0 and al_n > 0.0:
-                        b_pol = auc_l
-                        b_pol_pos = min(al_p, al_n)
-
-                b_para = float("nan")
-                b_para_comps = 0.0
-                if bs["para_caliper"] is not None:
-                    auc_r, ar_p, ar_n, ar_comps = _eval_caliper_boot(
-                        bs["para_caliper"], mult, distinct_groups, within_group=True
-                    )
-                    if np.isfinite(auc_r) and ar_p > 0.0 and ar_n > 0.0 and ar_comps > 0.0:
-                        b_para = auc_r
-                        b_para_comps = ar_comps
-
-                sp_rows.setdefault(bs["species"], []).append({
-                    "source": bs["source"],
-                    "auroc": b_auroc,
-                    "pos": w_pos,
-                    "pathway": b_path,
-                    "path_pos": b_path_pos,
-                    "polarity": b_pol,
-                    "pol_pos": b_pol_pos,
-                    "paralog": b_para,
-                    "para_comps": b_para_comps,
-                })
+                row = {k: v[at] for k, v in draws.items()}
+                sp_rows.setdefault(bs["species"], []).append({"source": bs["source"], **row})
 
             # Axis 3: Weighted context switching
             b_src_auc: list[tuple[float, float]] = []
             for oa_c, ob_c, auc_c, bw_c in boot_ctx_auc_pairs.values():
-                wc = _group_weights(mult, oa_c, ob_c, distinct=distinct_groups)
+                wc = mult[oa_c] * mult[ob_c]
                 wcs = float(wc.sum())
                 if wcs > 0.0:
                     we = wc * bw_c
@@ -1257,7 +1255,7 @@ def evaluate_df(
                         b_src_auc.append((float(np.dot(we, auc_c) / wes), float(np.log2(1.0 + wcs))))
             b_src_rho: list[tuple[float, float]] = []
             for oa_c, ob_c, rho_c, bw_c in boot_ctx_rho_pairs.values():
-                wc = _group_weights(mult, oa_c, ob_c, distinct=distinct_groups)
+                wc = mult[oa_c] * mult[ob_c]
                 wcs = float(wc.sum())
                 if wcs > 0.0:
                     we = wc * bw_c
@@ -1345,7 +1343,8 @@ def compare(
         raise ValueError("Paired inference needs at least one bootstrap draw")
     if len(candidate) != 1 or len(reference) != 1:
         raise ValueError("Provide one prediction file per model")
-    options = {"boot": boot, "seed": seed, "return_bootstrap": True, "distinct_groups": distinct_groups}
+    options = {"boot": boot, "seed": seed, "return_bootstrap": True, "distinct_groups": distinct_groups,
+               "axes_only": True}
     df = load_split(split)
 
     def score(predictions):
