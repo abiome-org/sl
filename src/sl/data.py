@@ -7,6 +7,7 @@ import os
 import re
 import warnings
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -278,9 +279,9 @@ def human_cell_alias_map(id_to_idx: dict[str, int]) -> dict[str, int]:
     return alias_to_idx
 
 
-def _resolve_human_context_indices(ctxs: list[str], alias_to_idx: dict[str, int]) -> np.ndarray:
+def _resolve_human_context_indices(ctxs: pl.Series, alias_to_idx: dict[str, int]) -> np.ndarray:
     ctx_cache: dict[str, int] = {}
-    for c in set(ctxs):
+    for c in ctxs.unique():
         ci = -1
         if "|ACH-" in c:
             ci = alias_to_idx.get(c.split("|")[1].strip(), -1)
@@ -290,7 +291,7 @@ def _resolve_human_context_indices(ctxs: list[str], alias_to_idx: dict[str, int]
             if ci < 0 and k.startswith("NCI") and len(k) > 4:
                 ci = alias_to_idx.get(k[3:], -1)
         ctx_cache[c] = ci
-    return np.array([ctx_cache[c] for c in ctxs], dtype=np.int32)
+    return ctxs.replace_strict(ctx_cache, return_dtype=pl.Int32).to_numpy()
 
 
 def _compute_human_cell_covariates(
@@ -308,20 +309,23 @@ def _compute_human_cell_covariates(
 
     h_idx = np.flatnonzero(h_mask)
     h_sub = df.filter(pl.col("species") == "human")
-    ctxs = h_sub["context"].to_list()
-    ga = h_sub["gene_a"].to_list()
-    gb = h_sub["gene_b"].to_list()
+    ctxs = h_sub["context"]
+
+    def _gene_indices(names: Iterable[str]) -> list[np.ndarray]:
+        index = {str(g): i for i, g in enumerate(names)}
+        return [
+            h_sub[side].replace_strict(index, default=-1, return_dtype=pl.Int32).to_numpy()
+            for side in ("gene_a", "gene_b")
+        ]
 
     x0_path = DATA_DIR / "x0_human.npz"
     if x0_path.exists():
         x0 = np.load(x0_path, allow_pickle=True)
         x0_ids = {str(x): i for i, x in enumerate(x0["ids"])}
-        ex_g = {str(g): i for i, g in enumerate(x0["expression_genes"])}
         ex_v = np.asarray(x0["expression_values"], dtype=np.float32)
         ex_pan = np.nanmean(ex_v, axis=0).astype(np.float32)
         c_rows = _resolve_human_context_indices(ctxs, human_cell_alias_map(x0_ids))
-        ia = np.array([ex_g.get(g, -1) for g in ga], dtype=np.int32)
-        ib = np.array([ex_g.get(g, -1) for g in gb], dtype=np.int32)
+        ia, ib = _gene_indices(x0["expression_genes"])
         valid = (ia >= 0) & (ib >= 0)
         if valid.any():
             vi = np.flatnonzero(valid)
@@ -351,14 +355,12 @@ def _compute_human_cell_covariates(
             for i, mid in enumerate(dep_obs["ModelID"].to_list())
             if mid is not None and str(mid).strip()
         }
-        dep_g = {str(g): i for i, g in enumerate(dep_var["gene"].to_list())}
         c_rows = _resolve_human_context_indices(ctxs, human_cell_alias_map(dep_ids))
         has_c = c_rows >= 0
         if has_c.any():
             hi = np.flatnonzero(has_c)
             cr = c_rows[hi]
-            ia = np.array([dep_g.get(ga[i], -1) for i in hi], dtype=np.int32)
-            ib = np.array([dep_g.get(gb[i], -1) for i in hi], dtype=np.int32)
+            ia, ib = (idx[hi] for idx in _gene_indices(dep_var["gene"]))
             ma = ia >= 0
             if ma.any():
                 vals = dep_X[cr[ma], ia[ma]]
@@ -395,7 +397,7 @@ def _pos_cuts(base: pl.DataFrame) -> pl.DataFrame:
     # Polars rejects a per-group quantile level, so the prevalence quantile is computed per group.
     q_prev = [
         float(np.quantile(np.asarray(scores, dtype=np.float64), 1.0 - min(0.5, n_sl / n_tot))) if n_sl else 0.0
-        for scores, n_sl, n_tot in zip(grouped["score"].to_list(), grouped["_n_sl"].to_list(), grouped["_n_tot"].to_list())
+        for scores, n_sl, n_tot in zip(grouped["score"], grouped["_n_sl"], grouped["_n_tot"])
     ]
     return (
         grouped.with_columns(pl.Series("_q_prev", q_prev, dtype=pl.Float64))
@@ -543,10 +545,13 @@ def _screen_rows() -> pl.DataFrame:
     """Canonicalize before computing cutoffs. Count repeated measurements only once."""
     paths = [p for folder in ("screens", "screens_extra")
              for p in sorted((DATA_DIR / folder).glob("*.parquet"))]
-    keys = ["species", "source", "context", "gene_a", "gene_b"]
-    columns = [*keys, "mechanism", "score", "label"]
-    contexts = pl.scan_parquet(paths).filter(pl.col("species") == "human").select("context").collect()
+    text = ["species", "source", "context", "mechanism", "gene_a", "gene_b"]
+    screens = pl.scan_parquet(paths)
+    contexts = screens.filter(pl.col("species") == "human").select("context").collect()
     aliases = _canonical_context_map([contexts])
+    # A sorted Enum compares and sorts like the strings it replaces, in 2 bytes a value instead of 16.
+    names = pl.concat([screens.select(name=pl.col(c).unique()) for c in text]).unique().drop_nulls().sort("name")
+    as_enum = pl.col(text).cast(pl.Enum(names.collect()["name"]))
     # Only files sharing a source need to be in memory together for deduplication.
     sources = defaultdict(list)
     for path in paths:
@@ -554,7 +559,7 @@ def _screen_rows() -> pl.DataFrame:
             sources[source].append(path)
     parts = []
     for source, files in sources.items():
-        raw = pl.scan_parquet(files).filter(pl.col("source") == source).select(columns).collect()
+        raw = pl.scan_parquet(files).filter(pl.col("source") == source).select(as_enum, "score", "label").collect()
         if "human" in raw["species"]:
             raw = raw.with_columns(
                 pl.when(pl.col("species") == "human").then(pl.col("context").replace(aliases))
@@ -566,7 +571,7 @@ def _screen_rows() -> pl.DataFrame:
             raw = raw.with_columns(
                 pl.min_horizontal("gene_a", "gene_b").alias("gene_a"),
                 pl.max_horizontal("gene_a", "gene_b").alias("gene_b"),
-            ).unique([*keys, "mechanism"], keep="first", maintain_order=True)
+            ).unique(text, keep="first", maintain_order=True)
         parts.append(_extract_signed_screen_rows(raw))
     return pl.concat(parts)
 
@@ -647,27 +652,30 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
     fit_df = _build_single_fitness()
     fit_df.write_parquet(SLB_DIR / "single_fitness.parquet")
 
-    fa = fam_table.rename({"gene": "gene_a", "family": "fam_a", "orthogroup": "og_a", "split": "split_a"})
-    fb = fam_table.rename({"gene": "gene_b", "family": "fam_b", "orthogroup": "og_b", "split": "split_b"})
+    # A pair whose genes fall in different splits belongs to no track. Drop those, and sort, while the
+    # text is still Enum; family genes that no screen measured become null here and match nothing.
+    enum = clean.schema["gene_a"]
+    split = fam_table.select(pl.col("species", "gene").cast(enum, strict=False), "split")
+    clean = (
+        clean.join(split.rename({"gene": "gene_a"}), on=["species", "gene_a"], how="left")
+        .join(split.rename({"gene": "gene_b"}), on=["species", "gene_b"], how="left")
+        .filter(pl.col("split") == pl.col("split_right"))
+        .drop("split_right")
+        .sort(["species", "source", "context", "gene_a", "gene_b"])
+        .with_columns(pl.col(enum).cast(pl.String))
+    )
+
+    fa = fam_table.drop("split").rename({"gene": "gene_a", "family": "fam_a", "orthogroup": "og_a"})
+    fb = fam_table.drop("split").rename({"gene": "gene_b", "family": "fam_b", "orthogroup": "og_b"})
     fit_a = fit_df.rename({"gene": "gene_a", "fitness": "fit_a"})
     fit_b = fit_df.rename({"gene": "gene_b", "fitness": "fit_b"})
 
     annotated = (
-        clean.join(fa, on=["species", "gene_a"], how="left")
-        .join(fb, on=["species", "gene_b"], how="left")
-        .join(fit_a, on=["species", "gene_a"], how="left")
-        .join(fit_b, on=["species", "gene_b"], how="left")
-        .with_columns(
-            (pl.col("og_a") == pl.col("og_b")).alias("is_paralog"),
-            pl.when((pl.col("split_a") == "train") & (pl.col("split_b") == "train"))
-            .then(pl.lit("train"))
-            .when((pl.col("split_a") == "val") & (pl.col("split_b") == "val"))
-            .then(pl.lit("val"))
-            .when((pl.col("split_a") == "test") & (pl.col("split_b") == "test"))
-            .then(pl.lit("test"))
-            .otherwise(pl.lit("drop"))
-            .alias("split"),
-        )
+        clean.join(fa, on=["species", "gene_a"], how="left", maintain_order="left")
+        .join(fb, on=["species", "gene_b"], how="left", maintain_order="left")
+        .join(fit_a, on=["species", "gene_a"], how="left", maintain_order="left")
+        .join(fit_b, on=["species", "gene_b"], how="left", maintain_order="left")
+        .with_columns((pl.col("og_a") == pl.col("og_b")).alias("is_paralog"))
     )
     expr_min, cell_fit_a, cell_fit_b = _compute_human_cell_covariates(annotated)
     annotated = annotated.with_columns(
@@ -698,11 +706,7 @@ def build_benchmark(force: bool = False) -> dict[str, int]:
     ]
 
     def _write(name: str, sub: pl.DataFrame) -> int:
-        ordered = (
-            sub.sort(["species", "source", "context", "gene_a", "gene_b"])
-            .with_row_index("row_id")
-            .select(cols)
-        )
+        ordered = sub.with_row_index("row_id").select(cols)
         ordered.write_parquet(SLB_DIR / f"pairs_{name}.parquet")
         return len(ordered)
 
