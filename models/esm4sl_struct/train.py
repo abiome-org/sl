@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import math
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -216,7 +217,7 @@ def fit_predict_esm4sl_struct(
 
 
 def main() -> None:
-    store = ESM4SLStructStore()
+    store = cache(ESM4SLStructStore)
     run_standard_tracks(
         name="esm4sl_struct",
         family="PLM + 3D Structure + Omics",
@@ -227,7 +228,7 @@ def main() -> None:
             "AlphaFold geometry) fused via ESM4SL cell-line cross-attention, intra-gene self-attention, "
             "inter-gene cross-attention, and attention pooling with Struct2SL MLP head and signed epistasis loss."
         ),
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_esm4sl_struct(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_esm4sl_struct(store(), tr, va, te, u, s, t),
         human_only=False,
         uses_text_fm=False,
     )
