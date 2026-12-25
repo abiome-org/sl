@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -239,7 +240,7 @@ def fit_and_predict_kr4sl(
 
 
 def main() -> None:
-    store = KR4SLGraphStore()
+    store = cache(KR4SLGraphStore)
     run_standard_tracks(
         name="kr4sl",
         family="Heterogeneous KG Reasoning",
@@ -252,7 +253,7 @@ def main() -> None:
             "attentive GNN + GRU state gate, and symmetric multi-hop path scoring under signed supervision."
         ),
         fit_predict_fn=lambda tr, va, te, u, s, t: fit_and_predict_kr4sl(
-            store, tr, va, te, universal_only=u, seed=s, track_name=t
+            store(), tr, va, te, universal_only=u, seed=s, track_name=t
         ),
         uses_text_fm=False,
     )

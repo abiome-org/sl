@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import math
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -249,7 +250,7 @@ def fit_predict_llm_evo(
 
 
 def main() -> None:
-    store = LLMEvoStore()
+    store = cache(LLMEvoStore)
     run_standard_tracks(
         name="llm_evo_frontier",
         family="LLM + Genomic DNA FM (Graph-Free)",
@@ -264,7 +265,7 @@ def main() -> None:
             "models likely carry pretraining data leakage against published SLB screens."
         ),
         uses_text_fm=True,
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_llm_evo(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_llm_evo(store(), tr, va, te, u, s, t),
     )
 
 

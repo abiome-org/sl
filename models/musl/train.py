@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -259,7 +260,7 @@ def fit_predict_musl(
 
 
 def main() -> None:
-    store = MuSLStore()
+    store = cache(MuSLStore)
     run_standard_tracks(
         name="musl",
         family="Tri-Branch CNN+Stat+GNN",
@@ -272,7 +273,7 @@ def main() -> None:
             "bounded adaptive modality gating, cross-modal contrastive alignment, and signed epistasis loss."
         ),
         fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_musl(
-            store, tr, va, te, universal_only=u, seed=s, track_name=t
+            store(), tr, va, te, universal_only=u, seed=s, track_name=t
         ),
         uses_text_fm=False,
     )

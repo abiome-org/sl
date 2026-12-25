@@ -14,6 +14,7 @@ import gc
 import os
 import sys
 import warnings
+from functools import cache
 from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "8")
@@ -497,7 +498,7 @@ def fit_and_predict_slxgo(
 
 
 def main() -> None:
-    store = SLxGOStore()
+    store = cache(SLxGOStore)
     run_standard_tracks(
         name="slxgo",
         family="GO Semantic + BioText + Expr",
@@ -510,7 +511,7 @@ def main() -> None:
             "LightGBM binary + signed epistasis + polarity heads."
         ),
         uses_text_fm=True,
-        fit_predict_fn=lambda tr, va, te, u, s, t: fit_and_predict_slxgo(store, tr, va, te, u, s, t),
+        fit_predict_fn=lambda tr, va, te, u, s, t: fit_and_predict_slxgo(store(), tr, va, te, u, s, t),
     )
 
 

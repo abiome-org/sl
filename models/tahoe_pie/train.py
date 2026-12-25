@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import sys
 from contextlib import nullcontext
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -290,7 +291,7 @@ def fit_predict_tahoe_pie(
 
 
 def main() -> None:
-    store = TahoePIEStore()
+    store = cache(TahoePIEStore)
     run_standard_tracks(
         name="tahoe_pie",
         family="Perturbation FM + Perceiver-IO",
@@ -306,7 +307,7 @@ def main() -> None:
         ),
         uses_text_fm=True,
         fit_predict_fn=lambda tr, va, te, u, s, t: fit_predict_tahoe_pie(
-            store, tr, va, te, u, s, t
+            store(), tr, va, te, u, s, t
         ),
     )
 
