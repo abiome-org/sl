@@ -16,8 +16,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("SLB_DATA_DIR", REPO_ROOT / "data")).expanduser().resolve()
 SLB_DIR = Path(os.environ.get("SLB_OUT_DIR", DATA_DIR / "slb")).expanduser().resolve()
 
-SLB_VERSION = "1.2"
-
 HEADLINE_SPECIES = ("human", "scer", "spom")
 ALL_SPECIES = ("human", "scer", "spom", "bsub", "cele", "dmel", "mmus")
 
@@ -417,7 +415,7 @@ def _pos_cuts(base: pl.DataFrame) -> pl.DataFrame:
 def training_interaction_mask(frame: pl.DataFrame) -> np.ndarray:
     """Keep distributed labels supported by the eligible training observations.
 
-    SLB 1.1 recovers buffering hits from previously unlabelled rows before
+    SLB recovers buffering hits from previously unlabelled rows before
     splitting. A hit below the training-only cutoff has no neutral evidence.
     Drop disagreements without admitting pairs outside the published split.
     """

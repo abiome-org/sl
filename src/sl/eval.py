@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import os
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +19,6 @@ from sl.data import (
     HEADLINE_SPECIES,
     HUMAN_EXPR_MIN_THRESHOLD,
     REPO_ROOT,
-    SLB_VERSION,
     load_split,
 )
 
@@ -60,7 +58,7 @@ def population_fingerprint(df: pl.DataFrame) -> str:
     """Stable SHA-256 fingerprint of an evaluation split's rows and resolved labels."""
     cols = [c for c in ("row_id", "species", "source", "context", "gene_a", "gene_b", "gi_class") if c in df.columns]
     h = hashlib.sha256()
-    h.update(f"slb:{SLB_VERSION}|n={len(df)}|cols={','.join(cols)}|".encode())
+    h.update(f"slb|n={len(df)}|cols={','.join(cols)}|".encode())
     row_hashes = df.select(cols).hash_rows(seed=0).to_numpy()
     h.update(row_hashes.tobytes())
     return h.hexdigest()
@@ -1154,7 +1152,6 @@ def evaluate_df(
     headline.update(axis_summary(headline))
 
     out: dict[str, Any] = {
-        "benchmark_version": SLB_VERSION,
         "population_sha256": population_fingerprint(df),
         "split": split_name,
         "headline": headline,
@@ -1453,15 +1450,11 @@ def save_result(
 
 def load_results(track: str | None = None, *, split: str = "test") -> list[dict[str, Any]]:
     out = []
-    skipped = 0
     for p in sorted(_results_dir(split).glob("*.json")):
         d = json.loads(p.read_text())
         if d.get("track") not in RESULT_SPLITS[split] or d.get("split") != RESULT_SPLITS[split][d["track"]]:
             raise ValueError(f"Incorrect track or split in {p}")
         if track is not None and d.get("track") != track:
-            continue
-        if d.get("benchmark_version") != SLB_VERSION:
-            skipped += 1
             continue
         expected_sha = _expected_split_fingerprint(d["split"])
         if expected_sha is not None and d.get("population_sha256") != expected_sha:
@@ -1469,11 +1462,6 @@ def load_results(track: str | None = None, *, split: str = "test") -> list[dict[
                 f"Population fingerprint mismatch in {p}: expected {expected_sha[:12]}, got {str(d.get('population_sha256'))[:12]}"
             )
         out.append(d)
-    if skipped:
-        warnings.warn(
-            f"Skipped {skipped} saved result file(s) from an older SLB version (current: {SLB_VERSION}).",
-            stacklevel=2,
-        )
     out.sort(key=lambda d: _sort_key_score(d.get("headline", {}).get("sl_score")), reverse=True)
     return out
 

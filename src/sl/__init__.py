@@ -3,7 +3,6 @@
 from sl.data import (
     DATA_DIR,
     SLB_DIR,
-    SLB_VERSION,
     build_benchmark,
     load_families,
     load_orthologs,
@@ -31,7 +30,6 @@ from sl.features import (
 __all__ = [
     "DATA_DIR",
     "SLB_DIR",
-    "SLB_VERSION",
     "ActiveDiscoveryEnv",
     "HumanCellContext",
     "LatentEpistasisEnv",

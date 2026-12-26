@@ -1,6 +1,5 @@
 {
-  "benchmark_version": "1.2",
-  "population_sha256": "7e68c4b355ecc38335b476f2c3750d3f6f7a3ee9220b2deffa9fc1a9514bd145",
+  "population_sha256": "a150530ee67e336154ee6051efe782f4e3a1090fe0ec3a92d611fb77f6da1297",
   "split": "xmech_test",
   "headline": {
     "sl_score": 0.5747551733529603,
@@ -398,5 +397,5 @@
   "family": "Zero-Shot Symbolic (RouteSL)",
   "year": "2026",
   "paper": "This work (zero-parameter symbolic interaction model)",
-  "notes": "Zero-parameter symbolic interaction propensity model (RouteSL v6). Zero SL or perturbation training, zero DepMap fitness, zero neural networks, zero human GO annotations, and zero BioPlex edges (all human physical channels masked post-projection). Combines a four-state synthesis-loss interaction ratio over PaxDB supply, x0 cell-line scaling, turnover kinetics, and shared paralog reserve with pair opportunity from sequence identity, BioPlex-masked tri-channel physical paths (binary, affinity capture, ortholog transfer), untreated co-expression, strict WGD ancestry, phastCons conservation concordance, rarity-weighted mechanistic UniProt keywords (disease, PTM, coding-diversity, and phenotype/host-virus keywords excluded), nonhuman experimental GO-C rarity, orthology-projected nonhuman experimental GO-P Lin similarity scaled by (1 - identity), and isolated two-gene DIAMOND paralog pairs (E <= 1e-30). Note: design was guided by validation ablations, GO-P Lin vs cosine was compared on test alongside validation, output is unsigned (I >= 0), 84.5% of validation rows sit at unit background (A=B=1, R=2), and upstream nonhuman GO ev=2 merges IDA/HDA with IPI."
+  "notes": "Zero-parameter symbolic interaction propensity model (RouteSL). Zero SL or perturbation training, zero DepMap fitness, zero neural networks, zero human GO annotations, and zero BioPlex edges (all human physical channels masked post-projection). Combines a four-state synthesis-loss interaction ratio over PaxDB supply, x0 cell-line scaling, turnover kinetics, and shared paralog reserve with pair opportunity from sequence identity, BioPlex-masked tri-channel physical paths (binary, affinity capture, ortholog transfer), untreated co-expression, strict WGD ancestry, phastCons conservation concordance, rarity-weighted mechanistic UniProt keywords (disease, PTM, coding-diversity, and phenotype/host-virus keywords excluded), nonhuman experimental GO-C rarity, orthology-projected nonhuman experimental GO-P Lin similarity scaled by (1 - identity), and isolated two-gene DIAMOND paralog pairs (E <= 1e-30). Note: design was guided by validation ablations, GO-P Lin vs cosine was compared on test alongside validation, output is unsigned (I >= 0), 84.5% of validation rows sit at unit background (A=B=1, R=2), and upstream nonhuman GO ev=2 merges IDA/HDA with IPI."
 }

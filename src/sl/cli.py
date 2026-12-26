@@ -13,7 +13,6 @@ import polars as pl
 from sl.data import (
     DATA_DIR,
     SLB_DIR,
-    SLB_VERSION,
     build_benchmark,
     load_families,
     load_split,
@@ -36,7 +35,7 @@ GIANT_ORTHOGROUP_GENES = 150
 
 def _audit() -> None:
     """Read-only verification of buffering ratios, active axes, and orthogroup split boundaries."""
-    print(f"SLB v{SLB_VERSION} audit (read-only)\n")
+    print("SLB audit (read-only)\n")
 
     pairs = pl.concat([
         load_split(sp).select(["species", "source", "mechanism", "context", "gi_class"])
@@ -75,7 +74,7 @@ def _audit() -> None:
     for r in zero_sl.iter_rows(named=True):
         print(f"| {r['species']} | `{r['source']}` | {r['mechanism']} | Buf {r['buf']:,} |")
 
-    print("\n== Active axes per track (saved results; n/a = file saved before v1.1) ==")
+    print("\n== Active axes per track (saved results) ==")
     for trk in HEADLINE_TRACKS:
         rows = leaderboard_rows(trk, split="test")
         if not rows:

@@ -1,4 +1,4 @@
-"""Canonical published zero-label / symbolic synthetic lethality baselines on SLB v1.2.
+"""Canonical published zero-label / symbolic synthetic lethality baselines on SLB.
 
 Evaluates four foundational untrained mechanistic SL methods across all headline tracks:
   - `daisy` (Jerby-Arnon et al., Cell 2014): Somatic SCNA/LOF Survival-of-the-Fittest +

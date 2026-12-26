@@ -1,0 +1,702 @@
+{
+  "principia_evo": {
+    "mode": "evo",
+    "n_seeds": 3,
+    "somatic": {
+      "metabric": {
+        "test_og": {
+          "n_pairs": 158003,
+          "spearman_neg_z_resid": -0.03137010832492171,
+          "spearman_neg_log_odds_resid": -0.028690390932506128,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 106,
+          "rmst60_top5_minus_bot50_months": 2.7121620178222656
+        },
+        "non_train_og": {
+          "n_pairs": 217208,
+          "spearman_neg_z_resid": -0.024964131515664605,
+          "spearman_neg_log_odds_resid": -0.016885299194007324,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 126,
+          "rmst60_top5_minus_bot50_months": 4.215746879577637
+        },
+        "all_exploratory": {
+          "n_pairs": 635922,
+          "spearman_neg_z_resid": -0.029644943449046973,
+          "spearman_neg_log_odds_resid": -0.017457519440070547,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 225,
+          "rmst60_top5_minus_bot50_months": 0.7502904534339905
+        }
+      },
+      "msk_impact": {
+        "test_og": {
+          "n_pairs": 5376,
+          "spearman_neg_z_resid": -0.05274676524800579,
+          "spearman_neg_log_odds_resid": -0.022813890853206977,
+          "auroc_depleted_vs_neutral": 0.4586780929866036,
+          "auroc_depleted_vs_enriched": 0.4600282914465229,
+          "n_depleted": 2256,
+          "n_os_pairs": 4974,
+          "rmst60_top5_minus_bot50_months": -0.10938882827758789
+        },
+        "non_train_og": {
+          "n_pairs": 6228,
+          "spearman_neg_z_resid": -0.02893971770710322,
+          "spearman_neg_log_odds_resid": -0.010628848387630946,
+          "auroc_depleted_vs_neutral": 0.47316047199141525,
+          "auroc_depleted_vs_enriched": 0.46795104748060684,
+          "n_depleted": 2616,
+          "n_os_pairs": 5688,
+          "rmst60_top5_minus_bot50_months": -0.19683456420898438
+        },
+        "all_exploratory": {
+          "n_pairs": 15164,
+          "spearman_neg_z_resid": -0.03891184945829654,
+          "spearman_neg_log_odds_resid": -0.03178748463238277,
+          "auroc_depleted_vs_neutral": 0.4814857685411553,
+          "auroc_depleted_vs_enriched": 0.4671296199965519,
+          "n_depleted": 5702,
+          "n_os_pairs": 14010,
+          "rmst60_top5_minus_bot50_months": 0.0026216506958007812
+        }
+      }
+    },
+    "drugs": {
+      "curated_clinical_sl": {
+        "test_og": {
+          "n_pairs": 9,
+          "n_bg_pairs": 25694,
+          "median_percentile": 0.998793492644197,
+          "mean_percentile": 0.9641204604620187,
+          "auroc_vs_bg": 0.9641204604620188
+        },
+        "non_train_og": {
+          "n_pairs": 12,
+          "n_bg_pairs": 32583,
+          "median_percentile": 0.9886290396832704,
+          "mean_percentile": 0.9485979396208658,
+          "auroc_vs_bg": 0.9485979396208657
+        },
+        "all_exploratory": {
+          "n_pairs": 49,
+          "n_bg_pairs": 119926,
+          "median_percentile": 0.6649016893751146,
+          "mean_percentile": 0.6774075305622139,
+          "auroc_vs_bg": 0.677407530562214
+        }
+      },
+      "drugcomb": {
+        "test_og": {
+          "n_pairs": 2326,
+          "spearman_sl_effect": 0.30254436392058204,
+          "auroc_hits_vs_bg": 0.41136734218495224,
+          "n_hits": 45
+        },
+        "non_train_og": {
+          "n_pairs": 3215,
+          "spearman_sl_effect": 0.286815076437141,
+          "auroc_hits_vs_bg": 0.4139103724425429,
+          "n_hits": 59
+        },
+        "all_exploratory": {
+          "n_pairs": 22268,
+          "spearman_sl_effect": 0.18807667624874796,
+          "auroc_hits_vs_bg": 0.4400970285021225,
+          "n_hits": 340
+        }
+      },
+      "gdsc1": {
+        "test_og": {
+          "n_pairs": 43768,
+          "spearman_sl_effect": 0.00020575348417838852,
+          "auroc_hits_vs_bg": 0.5329502744638015,
+          "n_hits": 106
+        },
+        "non_train_og": {
+          "n_pairs": 49555,
+          "spearman_sl_effect": 0.018859571203197135,
+          "auroc_hits_vs_bg": 0.5448199967756046,
+          "n_hits": 139
+        },
+        "all_exploratory": {
+          "n_pairs": 136009,
+          "spearman_sl_effect": 0.0073675520132157665,
+          "auroc_hits_vs_bg": 0.5490814433457296,
+          "n_hits": 334
+        }
+      },
+      "gdsc2": {
+        "test_og": {
+          "n_pairs": 38101,
+          "spearman_sl_effect": -0.03151419489161659,
+          "auroc_hits_vs_bg": 0.6340215350136179,
+          "n_hits": 61
+        },
+        "non_train_og": {
+          "n_pairs": 43070,
+          "spearman_sl_effect": -0.004870475025790728,
+          "auroc_hits_vs_bg": 0.6293657733655676,
+          "n_hits": 71
+        },
+        "all_exploratory": {
+          "n_pairs": 108082,
+          "spearman_sl_effect": 0.009264680140046805,
+          "auroc_hits_vs_bg": 0.5954158573320104,
+          "n_hits": 177
+        }
+      },
+      "prism_primary_19q4": {
+        "test_og": {
+          "n_pairs": 84422,
+          "spearman_sl_effect": 0.018423864923526493,
+          "auroc_hits_vs_bg": 0.5630083654934591,
+          "n_hits": 29
+        },
+        "non_train_og": {
+          "n_pairs": 110486,
+          "spearman_sl_effect": 0.01736407420793233,
+          "auroc_hits_vs_bg": 0.5872382660378486,
+          "n_hits": 38
+        },
+        "all_exploratory": {
+          "n_pairs": 378502,
+          "spearman_sl_effect": 0.01179304841871844,
+          "auroc_hits_vs_bg": 0.5169934772065761,
+          "n_hits": 181
+        }
+      }
+    }
+  },
+  "principia_base": {
+    "mode": "base",
+    "n_seeds": 3,
+    "somatic": {
+      "metabric": {
+        "test_og": {
+          "n_pairs": 158003,
+          "spearman_neg_z_resid": -0.00045593090865713197,
+          "spearman_neg_log_odds_resid": -0.00351370323715604,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 106,
+          "rmst60_top5_minus_bot50_months": -2.9465856552124023
+        },
+        "non_train_og": {
+          "n_pairs": 217208,
+          "spearman_neg_z_resid": 0.0006115492877360949,
+          "spearman_neg_log_odds_resid": -0.00042604426167567916,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 126,
+          "rmst60_top5_minus_bot50_months": -2.842391014099121
+        },
+        "all_exploratory": {
+          "n_pairs": 635922,
+          "spearman_neg_z_resid": -0.0025199581894221456,
+          "spearman_neg_log_odds_resid": -0.0020679304533915656,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 225,
+          "rmst60_top5_minus_bot50_months": -0.4833119511604309
+        }
+      },
+      "msk_impact": {
+        "test_og": {
+          "n_pairs": 5376,
+          "spearman_neg_z_resid": -0.11385342779484406,
+          "spearman_neg_log_odds_resid": -0.08454547145574764,
+          "auroc_depleted_vs_neutral": 0.40594404446354804,
+          "auroc_depleted_vs_enriched": 0.43621781141415583,
+          "n_depleted": 2256,
+          "n_os_pairs": 4974,
+          "rmst60_top5_minus_bot50_months": 0.7755341529846191
+        },
+        "non_train_og": {
+          "n_pairs": 6228,
+          "spearman_neg_z_resid": -0.10525553908784183,
+          "spearman_neg_log_odds_resid": -0.08108489574932486,
+          "auroc_depleted_vs_neutral": 0.40782743131990484,
+          "auroc_depleted_vs_enriched": 0.44306395505638524,
+          "n_depleted": 2616,
+          "n_os_pairs": 5688,
+          "rmst60_top5_minus_bot50_months": 0.6541266441345215
+        },
+        "all_exploratory": {
+          "n_pairs": 15164,
+          "spearman_neg_z_resid": -0.07834529685122964,
+          "spearman_neg_log_odds_resid": -0.06706188355521489,
+          "auroc_depleted_vs_neutral": 0.43795417011277193,
+          "auroc_depleted_vs_enriched": 0.45920523351901504,
+          "n_depleted": 5702,
+          "n_os_pairs": 14010,
+          "rmst60_top5_minus_bot50_months": 0.6228642463684082
+        }
+      }
+    },
+    "drugs": {
+      "curated_clinical_sl": {
+        "test_og": {
+          "n_pairs": 9,
+          "n_bg_pairs": 25694,
+          "median_percentile": 0.9998832412236319,
+          "mean_percentile": 0.9321155825398062,
+          "auroc_vs_bg": 0.9321155825398061
+        },
+        "non_train_og": {
+          "n_pairs": 12,
+          "n_bg_pairs": 32583,
+          "median_percentile": 0.9997544731915416,
+          "mean_percentile": 0.9188738503718707,
+          "auroc_vs_bg": 0.9188738503718709
+        },
+        "all_exploratory": {
+          "n_pairs": 49,
+          "n_bg_pairs": 119926,
+          "median_percentile": 0.6759001384186916,
+          "mean_percentile": 0.6491542233356828,
+          "auroc_vs_bg": 0.6491542233356828
+        }
+      },
+      "drugcomb": {
+        "test_og": {
+          "n_pairs": 2326,
+          "spearman_sl_effect": 0.24353418603799,
+          "auroc_hits_vs_bg": 0.40242254833449803,
+          "n_hits": 45
+        },
+        "non_train_og": {
+          "n_pairs": 3215,
+          "spearman_sl_effect": 0.23684779309924892,
+          "auroc_hits_vs_bg": 0.41067412648785034,
+          "n_hits": 59
+        },
+        "all_exploratory": {
+          "n_pairs": 22268,
+          "spearman_sl_effect": 0.10405541154863313,
+          "auroc_hits_vs_bg": 0.43810534523087585,
+          "n_hits": 340
+        }
+      },
+      "gdsc1": {
+        "test_og": {
+          "n_pairs": 43768,
+          "spearman_sl_effect": -0.0036494643155215774,
+          "auroc_hits_vs_bg": 0.47199475181311634,
+          "n_hits": 106
+        },
+        "non_train_og": {
+          "n_pairs": 49555,
+          "spearman_sl_effect": 0.010506340457490614,
+          "auroc_hits_vs_bg": 0.48761549955461914,
+          "n_hits": 139
+        },
+        "all_exploratory": {
+          "n_pairs": 136009,
+          "spearman_sl_effect": 0.006562670469759927,
+          "auroc_hits_vs_bg": 0.506360376260738,
+          "n_hits": 334
+        }
+      },
+      "gdsc2": {
+        "test_og": {
+          "n_pairs": 38101,
+          "spearman_sl_effect": -0.009255791767458521,
+          "auroc_hits_vs_bg": 0.49304926874366917,
+          "n_hits": 61
+        },
+        "non_train_og": {
+          "n_pairs": 43070,
+          "spearman_sl_effect": 0.003766843817080422,
+          "auroc_hits_vs_bg": 0.5162506855339123,
+          "n_hits": 71
+        },
+        "all_exploratory": {
+          "n_pairs": 108082,
+          "spearman_sl_effect": 0.010266029501492446,
+          "auroc_hits_vs_bg": 0.52308719550834,
+          "n_hits": 177
+        }
+      },
+      "prism_primary_19q4": {
+        "test_og": {
+          "n_pairs": 84422,
+          "spearman_sl_effect": -0.01352696465423633,
+          "auroc_hits_vs_bg": 0.5989520354695688,
+          "n_hits": 29
+        },
+        "non_train_og": {
+          "n_pairs": 110486,
+          "spearman_sl_effect": -0.006016305869041002,
+          "auroc_hits_vs_bg": 0.6045901881908524,
+          "n_hits": 38
+        },
+        "all_exploratory": {
+          "n_pairs": 378502,
+          "spearman_sl_effect": 0.0032350353815834916,
+          "auroc_hits_vs_bg": 0.5561876056259853,
+          "n_hits": 181
+        }
+      }
+    }
+  },
+  "principia_main": {
+    "mode": "full",
+    "n_seeds": 3,
+    "somatic": {
+      "metabric": {
+        "test_og": {
+          "n_pairs": 158003,
+          "spearman_neg_z_resid": -0.0005276182145242564,
+          "spearman_neg_log_odds_resid": -0.0031721677421124544,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 106,
+          "rmst60_top5_minus_bot50_months": -2.428812265396118
+        },
+        "non_train_og": {
+          "n_pairs": 217208,
+          "spearman_neg_z_resid": 0.002206832322068533,
+          "spearman_neg_log_odds_resid": 0.001012512648647966,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 126,
+          "rmst60_top5_minus_bot50_months": -3.8125996589660645
+        },
+        "all_exploratory": {
+          "n_pairs": 635922,
+          "spearman_neg_z_resid": -0.00039657863229361257,
+          "spearman_neg_log_odds_resid": -0.0007760925498013877,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 225,
+          "rmst60_top5_minus_bot50_months": -1.5730719566345215
+        }
+      },
+      "msk_impact": {
+        "test_og": {
+          "n_pairs": 5376,
+          "spearman_neg_z_resid": -0.11638635076048293,
+          "spearman_neg_log_odds_resid": -0.08980245877334843,
+          "auroc_depleted_vs_neutral": 0.40254271437782074,
+          "auroc_depleted_vs_enriched": 0.4376368461135704,
+          "n_depleted": 2256,
+          "n_os_pairs": 4974,
+          "rmst60_top5_minus_bot50_months": 0.611809253692627
+        },
+        "non_train_og": {
+          "n_pairs": 6228,
+          "spearman_neg_z_resid": -0.10815532599759807,
+          "spearman_neg_log_odds_resid": -0.08637983303401628,
+          "auroc_depleted_vs_neutral": 0.4051807504867093,
+          "auroc_depleted_vs_enriched": 0.4435816385769074,
+          "n_depleted": 2616,
+          "n_os_pairs": 5688,
+          "rmst60_top5_minus_bot50_months": 0.5168352127075195
+        },
+        "all_exploratory": {
+          "n_pairs": 15164,
+          "spearman_neg_z_resid": -0.07955392126601676,
+          "spearman_neg_log_odds_resid": -0.06928462180594908,
+          "auroc_depleted_vs_neutral": 0.4370039994375326,
+          "auroc_depleted_vs_enriched": 0.4592455479492774,
+          "n_depleted": 5702,
+          "n_os_pairs": 14010,
+          "rmst60_top5_minus_bot50_months": 0.5963225364685059
+        }
+      }
+    },
+    "drugs": {
+      "curated_clinical_sl": {
+        "test_og": {
+          "n_pairs": 9,
+          "n_bg_pairs": 25694,
+          "median_percentile": 0.9999221608157547,
+          "mean_percentile": 0.9273933386955883,
+          "auroc_vs_bg": 0.9273933386955883
+        },
+        "non_train_og": {
+          "n_pairs": 12,
+          "n_bg_pairs": 32583,
+          "median_percentile": 0.9997851640425989,
+          "mean_percentile": 0.9200298724283623,
+          "auroc_vs_bg": 0.9200298724283624
+        },
+        "all_exploratory": {
+          "n_pairs": 49,
+          "n_bg_pairs": 119926,
+          "median_percentile": 0.6889665293597719,
+          "mean_percentile": 0.6602416728411091,
+          "auroc_vs_bg": 0.6602416728411091
+        }
+      },
+      "drugcomb": {
+        "test_og": {
+          "n_pairs": 2326,
+          "spearman_sl_effect": 0.23738144807052833,
+          "auroc_hits_vs_bg": 0.40368040996971816,
+          "n_hits": 45
+        },
+        "non_train_og": {
+          "n_pairs": 3215,
+          "spearman_sl_effect": 0.23159939454039294,
+          "auroc_hits_vs_bg": 0.41497997915638196,
+          "n_hits": 59
+        },
+        "all_exploratory": {
+          "n_pairs": 22268,
+          "spearman_sl_effect": 0.10589591626996256,
+          "auroc_hits_vs_bg": 0.4394091657281469,
+          "n_hits": 340
+        }
+      },
+      "gdsc1": {
+        "test_og": {
+          "n_pairs": 43768,
+          "spearman_sl_effect": -0.0030494070660275806,
+          "auroc_hits_vs_bg": 0.4700795324309882,
+          "n_hits": 106
+        },
+        "non_train_og": {
+          "n_pairs": 49555,
+          "spearman_sl_effect": 0.011068745019332244,
+          "auroc_hits_vs_bg": 0.48572019153028784,
+          "n_hits": 139
+        },
+        "all_exploratory": {
+          "n_pairs": 136009,
+          "spearman_sl_effect": 0.007979891912268102,
+          "auroc_hits_vs_bg": 0.5055872896378768,
+          "n_hits": 334
+        }
+      },
+      "gdsc2": {
+        "test_og": {
+          "n_pairs": 38101,
+          "spearman_sl_effect": -0.00849086728302067,
+          "auroc_hits_vs_bg": 0.4851129896265201,
+          "n_hits": 61
+        },
+        "non_train_og": {
+          "n_pairs": 43070,
+          "spearman_sl_effect": 0.004304691846086365,
+          "auroc_hits_vs_bg": 0.5083300067883253,
+          "n_hits": 71
+        },
+        "all_exploratory": {
+          "n_pairs": 108082,
+          "spearman_sl_effect": 0.010837024519205058,
+          "auroc_hits_vs_bg": 0.5183278295240389,
+          "n_hits": 177
+        }
+      },
+      "prism_primary_19q4": {
+        "test_og": {
+          "n_pairs": 84422,
+          "spearman_sl_effect": -0.013951542108935344,
+          "auroc_hits_vs_bg": 0.5981945544760873,
+          "n_hits": 29
+        },
+        "non_train_og": {
+          "n_pairs": 110486,
+          "spearman_sl_effect": -0.006497662336729422,
+          "auroc_hits_vs_bg": 0.6028921652956208,
+          "n_hits": 38
+        },
+        "all_exploratory": {
+          "n_pairs": 378502,
+          "spearman_sl_effect": 0.003578635899183624,
+          "auroc_hits_vs_bg": 0.5555024594505734,
+          "n_hits": 181
+        }
+      }
+    }
+  },
+  "principia_xspecies": {
+    "mode": "full",
+    "n_seeds": 3,
+    "somatic": {
+      "metabric": {
+        "test_og": {
+          "n_pairs": 158003,
+          "spearman_neg_z_resid": -0.0009762831978778182,
+          "spearman_neg_log_odds_resid": -0.0035804246729155185,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 106,
+          "rmst60_top5_minus_bot50_months": -1.4826090335845947
+        },
+        "non_train_og": {
+          "n_pairs": 217208,
+          "spearman_neg_z_resid": 0.002082230831976783,
+          "spearman_neg_log_odds_resid": 0.00081633126469867,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 126,
+          "rmst60_top5_minus_bot50_months": -3.486462116241455
+        },
+        "all_exploratory": {
+          "n_pairs": 635922,
+          "spearman_neg_z_resid": -0.00031379115650332853,
+          "spearman_neg_log_odds_resid": -0.0007833632337481794,
+          "auroc_depleted_vs_neutral": null,
+          "auroc_depleted_vs_enriched": null,
+          "n_depleted": 0,
+          "n_os_pairs": 225,
+          "rmst60_top5_minus_bot50_months": -0.5524431467056274
+        }
+      },
+      "msk_impact": {
+        "test_og": {
+          "n_pairs": 5376,
+          "spearman_neg_z_resid": -0.11716632813275868,
+          "spearman_neg_log_odds_resid": -0.09104329309634315,
+          "auroc_depleted_vs_neutral": 0.4020673639467966,
+          "auroc_depleted_vs_enriched": 0.4375580108524918,
+          "n_depleted": 2256,
+          "n_os_pairs": 4974,
+          "rmst60_top5_minus_bot50_months": 0.6607193946838379
+        },
+        "non_train_og": {
+          "n_pairs": 6228,
+          "spearman_neg_z_resid": -0.10890482953078418,
+          "spearman_neg_log_odds_resid": -0.08751633409565383,
+          "auroc_depleted_vs_neutral": 0.40477621974237277,
+          "auroc_depleted_vs_enriched": 0.44342450505798514,
+          "n_depleted": 2616,
+          "n_os_pairs": 5688,
+          "rmst60_top5_minus_bot50_months": 0.48123788833618164
+        },
+        "all_exploratory": {
+          "n_pairs": 15164,
+          "spearman_neg_z_resid": -0.0795384484535391,
+          "spearman_neg_log_odds_resid": -0.06937108104885871,
+          "auroc_depleted_vs_neutral": 0.43712263943614565,
+          "auroc_depleted_vs_enriched": 0.4593662125688875,
+          "n_depleted": 5702,
+          "n_os_pairs": 14010,
+          "rmst60_top5_minus_bot50_months": 0.6254744529724121
+        }
+      }
+    },
+    "drugs": {
+      "curated_clinical_sl": {
+        "test_og": {
+          "n_pairs": 9,
+          "n_bg_pairs": 25694,
+          "median_percentile": 0.9999221608157547,
+          "mean_percentile": 0.9273111751122182,
+          "auroc_vs_bg": 0.9273111751122182
+        },
+        "non_train_og": {
+          "n_pairs": 12,
+          "n_bg_pairs": 32583,
+          "median_percentile": 0.9997851640425989,
+          "mean_percentile": 0.920994076665746,
+          "auroc_vs_bg": 0.920994076665746
+        },
+        "all_exploratory": {
+          "n_pairs": 49,
+          "n_bg_pairs": 119926,
+          "median_percentile": 0.6918433033704118,
+          "mean_percentile": 0.6608747162791205,
+          "auroc_vs_bg": 0.6608747162791204
+        }
+      },
+      "drugcomb": {
+        "test_og": {
+          "n_pairs": 2326,
+          "spearman_sl_effect": 0.23628673602288808,
+          "auroc_hits_vs_bg": 0.40465874679711156,
+          "n_hits": 45
+        },
+        "non_train_og": {
+          "n_pairs": 3215,
+          "spearman_sl_effect": 0.23089507213935395,
+          "auroc_hits_vs_bg": 0.41635126981515,
+          "n_hits": 59
+        },
+        "all_exploratory": {
+          "n_pairs": 22268,
+          "spearman_sl_effect": 0.1071405234050584,
+          "auroc_hits_vs_bg": 0.44054145369488,
+          "n_hits": 340
+        }
+      },
+      "gdsc1": {
+        "test_og": {
+          "n_pairs": 43768,
+          "spearman_sl_effect": -0.002627307055931297,
+          "auroc_hits_vs_bg": 0.47054911651622583,
+          "n_hits": 106
+        },
+        "non_train_og": {
+          "n_pairs": 49555,
+          "spearman_sl_effect": 0.011527008873888661,
+          "auroc_hits_vs_bg": 0.48627290213899904,
+          "n_hits": 139
+        },
+        "all_exploratory": {
+          "n_pairs": 136009,
+          "spearman_sl_effect": 0.00838013770427377,
+          "auroc_hits_vs_bg": 0.5060112374919788,
+          "n_hits": 334
+        }
+      },
+      "gdsc2": {
+        "test_og": {
+          "n_pairs": 38101,
+          "spearman_sl_effect": -0.00796441500525108,
+          "auroc_hits_vs_bg": 0.48377714220912643,
+          "n_hits": 61
+        },
+        "non_train_og": {
+          "n_pairs": 43070,
+          "spearman_sl_effect": 0.004967643567811817,
+          "auroc_hits_vs_bg": 0.5083198641465583,
+          "n_hits": 71
+        },
+        "all_exploratory": {
+          "n_pairs": 108082,
+          "spearman_sl_effect": 0.011291314929397741,
+          "auroc_hits_vs_bg": 0.5180064310827213,
+          "n_hits": 177
+        }
+      },
+      "prism_primary_19q4": {
+        "test_og": {
+          "n_pairs": 84422,
+          "spearman_sl_effect": -0.013999829715961323,
+          "auroc_hits_vs_bg": 0.5966734152740908,
+          "n_hits": 29
+        },
+        "non_train_og": {
+          "n_pairs": 110486,
+          "spearman_sl_effect": -0.006444790641868489,
+          "auroc_hits_vs_bg": 0.6016714606473166,
+          "n_hits": 38
+        },
+        "all_exploratory": {
+          "n_pairs": 378502,
+          "spearman_sl_effect": 0.0035632569248390577,
+          "auroc_hits_vs_bg": 0.5546614079733836,
+          "n_hits": 181
+        }
+      }
+    }
+  }
+}

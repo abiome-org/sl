@@ -70,7 +70,7 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     duration = None if kd.hours == float("inf") else kd.hours
-    config = dict(options, version="6", kd_fraction=kd.u_a, kd_hours=duration)
+    config = dict(options, kd_fraction=kd.u_a, kd_hours=duration)
     print("RouteSL", json.dumps(config))
     for track in tracks:
         name = splits[track]

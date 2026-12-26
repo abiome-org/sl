@@ -1,4 +1,4 @@
-"""RouteSL v6: unsigned interaction propensity under joint synthesis loss.
+"""RouteSL: unsigned interaction propensity under joint synthesis loss.
 
 No parameters are fitted and no perturbation outcomes enter inference, though
 model design was guided by validation ablations (and GO-P Lin vs cosine was
