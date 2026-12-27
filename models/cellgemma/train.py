@@ -1,7 +1,7 @@
-"""CellGemma-E4B frontier reference training loops and multi-mode CLI entrypoint for SLB v1.1.
+"""CellGemma-E4B frontier reference training loops and multi-mode CLI entrypoint for SLB.
 
 Modes:
-  (default)           Train and score `cellgemma_e4b_tokens` on SLB v1.1 human tracks (GPU).
+  (default)           Train and score `cellgemma_e4b_tokens` on SLB human tracks (GPU).
   --extract-tokens    Rebuild `data/features/cellgemma_e4b_tokens.parquet` from safetensors on CPU.
   --extract-pert      GPU extraction of contextualized `Gene knockdown:` hidden states and logits.
   --score-pert        Train and score `cellgemma_e4b_pert` over extracted hidden states (GPU).
@@ -444,7 +444,7 @@ def score_pert(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="CellGemma-E4B frontier reference for SLB v1.1", allow_abbrev=False)
+    ap = argparse.ArgumentParser(description="CellGemma-E4B frontier reference for SLB", allow_abbrev=False)
     ap.add_argument("--extract-tokens", action="store_true", help="rebuild the static token parquet on CPU")
     ap.add_argument("--extract-pert", action="store_true", help="GPU: contextualized Gene knockdown extraction")
     ap.add_argument("--score-pert", action="store_true", help="supervised probe over extracted hidden states")

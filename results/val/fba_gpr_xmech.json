@@ -1,6 +1,5 @@
 {
-  "benchmark_version": "1.2",
-  "population_sha256": "037e01309d5d2334740bbe5869603e92ea99e6ddee15af274dea651300af82dd",
+  "population_sha256": "386229c420fdfd84f86737ea3ac167ec5aa42606a632f6b7004a8faecc2fa1c4",
   "split": "xmech_target_val",
   "headline": {
     "sl_score": 0.5227411784917884,
